@@ -217,7 +217,7 @@ class KeogramGenerator(object):
         if isinstance(self.keogram_data, type(None)):
             # this only happens on the first image
 
-            new_shape = rotated_center_line.shape
+            new_shape = (rot_height, 0, rotated_center_line.shape[2])
             logger.info('New Shape: %s', pformat(new_shape))
 
             new_dtype = rotated_center_line.dtype
