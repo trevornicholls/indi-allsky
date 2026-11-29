@@ -133,6 +133,7 @@ class IndiClientTestCameraBase(IndiClient):
 
         self.active_exposure = True
 
+        self._snapshot_exposure_mode()
         self.exposureStartTime = time.time()
 
 
@@ -211,6 +212,7 @@ class IndiClientTestCameraBase(IndiClient):
             'sqm_exposure': self.sqm_exposure,
             'exp_time'    : datetime.timestamp(exp_date),  # datetime objects are not json serializable
             'exp_elapsed' : exposure_elapsed_s,
+            'night'       : self._frame_night(),
             'camera_id'   : self.camera_id,
             # Preserve the capture-time device identity for model-specific gates.
             'camera_name' : self.ccd_device_name,

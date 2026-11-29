@@ -361,6 +361,7 @@ class ImageWorker(Process):
                 camera,
                 libcamera_black_level,
                 detected_camera_name=detected_camera_name,
+                night=i_dict.get('night'),
             )
             return
 
@@ -399,6 +400,7 @@ class ImageWorker(Process):
                 exp_elapsed,
                 camera,
                 detected_camera_name=detected_camera_name,
+                night=i_dict.get('night'),
             )
         except BadImage as e:
             logger.error('Bad Image: %s', str(e))
@@ -822,7 +824,7 @@ class ImageWorker(Process):
                 'stable'          : self.exposure_o.target_adu_found,
                 'moonmode'        : bool(self.night_av[constants.NIGHT_MOONMODE]),
                 'moonphase'       : self.image_processor.astrometric_data['moon_phase'],
-                'night'           : bool(self.night_av[constants.NIGHT_NIGHT]),
+                'night'           : i_ref.night,
                 'adu_roi'         : self.config['ADU_ROI'],
                 'calibrated'      : i_ref.calibrated,
                 'sqm'             : i_ref.sqm_value,
@@ -939,7 +941,7 @@ class ImageWorker(Process):
                 'createDate' : int(exp_date.timestamp()),
                 'dayDate'    : i_ref.day_date.strftime('%Y%m%d'),
                 'utc_offset' : exp_date.astimezone().utcoffset().total_seconds(),
-                'night'      : bool(self.night_av[constants.NIGHT_NIGHT]),
+                'night'      : i_ref.night,
                 'camera_uuid': camera.uuid,
             }
 
@@ -981,7 +983,7 @@ class ImageWorker(Process):
                 'moonphase': round(self.image_processor.astrometric_data['moon_phase'], 1),
                 'mooncycle': round(self.image_processor.astrometric_data['moon_cycle'], 1),
                 'moonmode' : bool(self.night_av[constants.NIGHT_MOONMODE]),
-                'night'    : bool(self.night_av[constants.NIGHT_NIGHT]),
+                'night'    : i_ref.night,
                 'sqm'      : round(i_ref.sqm_value, 1),
                 'stars'    : len(i_ref.stars),
                 'detections' : len(i_ref.lines),
@@ -1176,7 +1178,7 @@ class ImageWorker(Process):
         metadata = {
             'type'                : constants.METADATA,
             'device'              : i_ref.camera_name,
-            'night'               : self.night_av[constants.NIGHT_NIGHT],
+            'night'               : int(i_ref.night),
             'temp'                : self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP],
             'gain'                : i_ref.gain,
             'exposure'            : i_ref.exposure,
@@ -1261,7 +1263,7 @@ class ImageWorker(Process):
         }
 
 
-        if self.night_av[constants.NIGHT_NIGHT]:
+        if i_ref.night:
             file_data_dict['timeofday'] = 'night'
             file_data_dict['tod'] = 'night'
         else:
@@ -1571,7 +1573,7 @@ class ImageWorker(Process):
             'exposure': i_ref.exposure,
             'gain': i_ref.gain,
             'binning': i_ref.binning,
-            'night': bool(self.night_av[constants.NIGHT_NIGHT]),
+            'night': i_ref.night,
             'image_shape': tuple(data.shape[:2]),
             'bayer_pattern': str(i_ref.image_bayerpat or '').upper(),
             'image_id': None,
@@ -1706,6 +1708,7 @@ class ImageWorker(Process):
             frame_context['day_date'],
             camera,
             'fits',
+            night=frame_context['night'],
         ).joinpath(
             'asi676mc_{0:s}_{1:s}_{2:s}'.format(
                 role_name,
@@ -1801,7 +1804,7 @@ class ImageWorker(Process):
 
 
         ### Do not write daytime image files if daytime capture is disabled
-        if not self.night_av[constants.NIGHT_NIGHT] and not self.config.get('DAYTIME_CAPTURE_SAVE', True):
+        if not i_ref.night and not self.config.get('DAYTIME_CAPTURE_SAVE', True):
             return
 
 
@@ -1838,7 +1841,7 @@ class ImageWorker(Process):
 
         date_str = i_ref.exp_date.strftime('%Y%m%d_%H%M%S')
         # raw light
-        folder = self._getImageFolder(i_ref.exp_date, i_ref.day_date, camera, 'fits')
+        folder = self._getImageFolder(i_ref.exp_date, i_ref.day_date, camera, 'fits', night=i_ref.night)
         filename = folder.joinpath(self.filename_t.format(
             i_ref.camera_id,
             date_str,
@@ -1854,7 +1857,7 @@ class ImageWorker(Process):
             'exposure'   : i_ref.exposure,
             'gain'       : i_ref.gain,
             'binmode'    : i_ref.binning,
-            'night'      : bool(self.night_av[constants.NIGHT_NIGHT]),
+            'night'      : i_ref.night,
             'fileSize'   : fits_size_bytes,
             'height'     : image_height,
             'width'      : image_width,
@@ -1935,7 +1938,7 @@ class ImageWorker(Process):
 
 
         ### Do not write daytime image files if daytime capture is disabled
-        if not self.night_av[constants.NIGHT_NIGHT] and not self.config.get('DAYTIME_CAPTURE_SAVE', True):
+        if not i_ref.night and not self.config.get('DAYTIME_CAPTURE_SAVE', True):
             return
 
 
@@ -2015,7 +2018,7 @@ class ImageWorker(Process):
 
         export_dir = Path(self.config['IMAGE_EXPORT_FOLDER'])
 
-        if self.night_av[constants.NIGHT_NIGHT]:
+        if i_ref.night:
             timeofday_str = 'night'
         else:
             # daytime
@@ -2057,7 +2060,7 @@ class ImageWorker(Process):
             'exposure'   : i_ref.exposure,
             'gain'       : i_ref.gain,
             'binmode'    : i_ref.binning,
-            'night'      : bool(self.night_av[constants.NIGHT_NIGHT]),
+            'night'      : i_ref.night,
             'fileSize'   : tmpfile_name.stat().st_size,
             'height'     : image_height,
             'width'      : image_width,
@@ -2277,14 +2280,14 @@ class ImageWorker(Process):
 
 
         ### Do not write daytime image files if daytime capture is disabled
-        if not self.night_av[constants.NIGHT_NIGHT] and self.config['DAYTIME_CAPTURE'] and not self.config.get('DAYTIME_CAPTURE_SAVE', True):
+        if not i_ref.night and self.config['DAYTIME_CAPTURE'] and not self.config.get('DAYTIME_CAPTURE_SAVE', True):
             logger.info('Daytime image save is disabled')
             tmpfile_name.unlink()
             return latest_file, None
 
 
         ### Write the timelapse file
-        folder = self._getImageFolder(i_ref.exp_date, i_ref.day_date, camera, 'exposures')
+        folder = self._getImageFolder(i_ref.exp_date, i_ref.day_date, camera, 'exposures', night=i_ref.night)
 
         date_str = i_ref.exp_date.strftime('%Y%m%d_%H%M%S')
         filename = folder.joinpath(self.filename_t.format(i_ref.camera_id, date_str, self.config['IMAGE_FILE_TYPE']))
@@ -2316,7 +2319,7 @@ class ImageWorker(Process):
             'name'                : 'indi_json',
             'class'               : 'ccd',
             'device'              : i_ref.camera_name,
-            'night'               : self.night_av[constants.NIGHT_NIGHT],
+            'night'               : int(i_ref.night),
             'temp'                : self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP],
             'gain'                : i_ref.gain,
             'exposure'            : i_ref.exposure,
@@ -2387,8 +2390,8 @@ class ImageWorker(Process):
         indi_allsky_status_p.chmod(0o644)
 
 
-    def _getImageFolder(self, exp_date, day_date, camera, type_folder):
-        if self.night_av[constants.NIGHT_NIGHT]:
+    def _getImageFolder(self, exp_date, day_date, camera, type_folder, *, night):
+        if night:
             # images should be written to previous day's folder until noon
             timeofday_str = 'night'
         else:
@@ -2487,13 +2490,13 @@ class ImageWorker(Process):
 
 
         ### Do not write daytime image files if daytime capture is disabled
-        if not self.night_av[constants.NIGHT_NIGHT] and self.config['DAYTIME_CAPTURE'] and not self.config.get('DAYTIME_CAPTURE_SAVE', True):
+        if not i_ref.night and self.config['DAYTIME_CAPTURE'] and not self.config.get('DAYTIME_CAPTURE_SAVE', True):
             tmpfile_name.unlink()
             return
 
 
         ### Write the panorama file
-        folder = self._getImageFolder(i_ref.exp_date, i_ref.day_date, camera, 'panoramas')
+        folder = self._getImageFolder(i_ref.exp_date, i_ref.day_date, camera, 'panoramas', night=i_ref.night)
 
 
         panorama_filename_t = 'panorama_{0:s}'.format(self.filename_t)
@@ -2511,7 +2514,7 @@ class ImageWorker(Process):
             'exposure'   : i_ref.exposure,
             'gain'       : i_ref.gain,
             'binmode'    : i_ref.binning,
-            'night'      : bool(self.night_av[constants.NIGHT_NIGHT]),
+            'night'      : i_ref.night,
             'fileSize'   : latest_pano_file.stat().st_size,
             'height'     : panorama_height,
             'width'      : panorama_width,
@@ -3087,6 +3090,8 @@ class ImageWorker(Process):
         camera,
         libcamera_black_level,
         detected_camera_name=None,
+        *,
+        night=None,
     ):
         """Process an SQM-only capture through the same camera safety gate."""
         logger.warning('Processing SQM exposure')
@@ -3101,6 +3106,7 @@ class ImageWorker(Process):
                 exp_elapsed,
                 camera,
                 detected_camera_name=detected_camera_name,
+                night=night,
             )
         except BadImage as e:
             logger.error('Bad Image: %s', str(e))

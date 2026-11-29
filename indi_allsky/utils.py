@@ -271,7 +271,7 @@ class IndiAllSkyDateCalcs(object):
         self.night_sun_radians = math.radians(self.config['NIGHT_SUN_ALT_DEG'])
 
 
-    def calcDayDate(self, now):
+    def calcDayDate(self, now, *, night=None):
         utc_offset = now.astimezone().utcoffset()
 
         utcnow_notz = now - utc_offset
@@ -287,7 +287,8 @@ class IndiAllSkyDateCalcs(object):
 
         obs.date = utcnow_notz
         sun.compute(obs)
-        night = sun.alt < self.night_sun_radians
+        if night is None:
+            night = sun.alt < self.night_sun_radians
 
 
         start_day = datetime.strptime(now.strftime('%Y%m%d'), '%Y%m%d')

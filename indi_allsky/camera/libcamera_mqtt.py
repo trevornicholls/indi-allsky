@@ -266,6 +266,7 @@ class IndiClientLibCameraMqttGeneric(IndiClientLibCameraGeneric):
         logger.info('image command: %s', ' '.join(cmd))
 
 
+        self._snapshot_exposure_mode()
         self.exposureStartTime = time.time()
 
         self.active_exposure = True

@@ -22,7 +22,7 @@ from ..flask import create_app
 #from ..flask.models import TaskQueueState
 #from ..flask.models import IndiAllSkyDbTaskQueueTable
 
-#from .. import constants
+from .. import constants
 from ..utils import IndiAllSkyExposureUtils
 
 from ..exceptions import TimeOutException
@@ -142,6 +142,7 @@ class IndiClient(PyIndi.BaseClient):
         self._sqm_exposure = False
 
         self.exposureStartTime = 0
+        self._exposure_night = None
 
         self._disconnected = False
         self._ccd_removed = False
@@ -390,9 +391,19 @@ class IndiClient(PyIndi.BaseClient):
         pass
 
 
+    def _snapshot_exposure_mode(self):
+        self._exposure_night = bool(self.night_av[constants.NIGHT_NIGHT])
+
+    def _frame_night(self):
+        if self._exposure_night is None:
+            # Passive INDI has no local exposure dispatch.
+            return bool(self.night_av[constants.NIGHT_NIGHT])
+        return self._exposure_night
+
     def processBlob(self, blob):
         from astropy.io import fits
 
+        frame_night = self._frame_night()
         exposure_elapsed_s = time.time() - self.exposureStartTime
 
         #start = time.time()
@@ -425,6 +436,7 @@ class IndiClient(PyIndi.BaseClient):
             'sqm_exposure': self.sqm_exposure,
             'exp_time'    : datetime.timestamp(exp_date),  # datetime objects are not json serializable
             'exp_elapsed' : exposure_elapsed_s,
+            'night'       : frame_night,
             'camera_id'   : self.camera_id,
             # Preserve the capture-time device identity for model-specific gates.
             'camera_name' : self.indi_allsky_camera_name,  # use derived value
@@ -1089,6 +1101,7 @@ class IndiClient(PyIndi.BaseClient):
             self.setCcdBinning(binning)
 
 
+        self._snapshot_exposure_mode()
         self.exposureStartTime = time.time()
 
         ctl_ccd_exposure = self.set_number(self.ccd_device, 'CCD_EXPOSURE', {'CCD_EXPOSURE_VALUE': float(exposure)}, sync=sync, timeout=timeout)

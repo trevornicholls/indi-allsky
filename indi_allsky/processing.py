@@ -439,6 +439,8 @@ class ImageProcessor(object):
         exp_elapsed,
         camera,
         detected_camera_name=None,
+        *,
+        night=None,
     ):
         """Ingest one capture and retain its authoritative device identity."""
         if isinstance(self._detection_mask_dict, type(None)):
@@ -475,6 +477,7 @@ class ImageProcessor(object):
             exp_elapsed,
             camera,
             detected_camera_name=detected_camera_name,
+            night=night,
         )
 
         self.image_list.insert(0, i_ref)  # new image is first in list
@@ -492,6 +495,8 @@ class ImageProcessor(object):
         exp_elapsed,
         camera,
         detected_camera_name=None,
+        *,
+        night=None,
     ):
         """Decode one capture into ImageData without updating the stack."""
         from astropy.io import fits
@@ -829,7 +834,9 @@ class ImageProcessor(object):
         )
 
 
-        dayDate = self._dateCalcs.calcDayDate(exp_date)
+        if night is None:
+            night = bool(self.night_av[constants.NIGHT_NIGHT])
+        dayDate = self._dateCalcs.calcDayDate(exp_date, night=night)
 
 
         if self.night_av[constants.NIGHT_NIGHT]:
@@ -856,6 +863,7 @@ class ImageProcessor(object):
             image_bayerpat,
             target_adu,
             detected_camera_name=detected_camera_name,
+            night=night,
         )
 
 
@@ -4588,6 +4596,8 @@ class ImageData(object):
         image_bayerpat,
         target_adu,
         detected_camera_name=None,
+        *,
+        night=None,
     ):
         self.config = config
 
@@ -4600,6 +4610,7 @@ class ImageData(object):
         self._exp_date = exp_date
         self._exp_elapsed = exp_elapsed
         self._day_date = day_date
+        self._night = night
         self._camera_id = camera_id
         self._camera_name = camera_name
         self._detected_camera_name = str(detected_camera_name or '')
@@ -4672,6 +4683,10 @@ class ImageData(object):
     @property
     def exp_elapsed(self):
         return self._exp_elapsed
+
+    @property
+    def night(self):
+        return self._night
 
     @property
     def day_date(self):
