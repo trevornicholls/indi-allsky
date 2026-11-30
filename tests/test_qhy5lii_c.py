@@ -1,10 +1,14 @@
 """Small offline policy/transport checks; no socket, camera or production DB."""
+import ast
 import copy
+import logging
 import json
 from pathlib import Path
 from queue import Queue
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
 from datetime import datetime, timezone
 import numpy as np
 from astropy.io import fits
@@ -61,7 +65,9 @@ class Checks(unittest.TestCase):
   c=g.start(10,10,1,'sqm');g.property('CCD_EXPOSURE',{'CCD_EXPOSURE_VALUE':10.});g.frame(frame(c))
   with self.assertRaises(C.ControlError):g.start(1,1,1,'normal')
   q.put({'command':c,'ok':True,'proposal':None});self.assertEqual(g.poll(True),(.25,1,1))
-  p=C.Policy();p.decide(command(kind='sqm'),0,RAW);p.decide(command(),75,RAW);self.assertIn('settling',p.status)
+  p=C.Policy();self.assertIsNone(p.decide(command(kind='sqm'),0,RAW))
+  self.assertEqual(p.decide(command(),75,RAW),(15.,1,1));self.assertIn('settling',p.status)
+  self.assertEqual(p.decide(command(),75,RAW),(15.,1,1));self.assertIn('qualifying',p.status)
  def test_feedback_identity_order_and_idle(self):
   q=Queue();g=C.FrameGate(CONFIG,q,[0,0]);g.set_mode('night');c=g.start(.01,1,1,'normal')
   g.property('CCD_EXPOSURE',{'CCD_EXPOSURE_VALUE':.01});g.frame(frame(c))
@@ -90,6 +96,173 @@ class Checks(unittest.TestCase):
   x=C.Exposure(CONFIG);c=command();job={'c_command':c,'c_native':RAW};x.prepare(job,[1,1]);x.compare_exposure(75,15,1);self.assertFalse(x.target_adu_found)
   x.prepare(job,[1,1]);x.compare_exposure(75,15,1);self.assertTrue(x.target_adu_found);self.assertEqual(x.reply['command'],c)
   x.prepare(job,[1,2]);x.compare_exposure(0,15,1);self.assertFalse(x.target_adu_found);self.assertEqual(x.reply['proposal'],(15,1,1))
+class SqmProposalHandoff(unittest.TestCase):
+    # Use the capture dispatch methods without importing the production Flask app.
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[1] / 'indi_allsky/capture.py'
+        tree = ast.parse(path.read_text())
+        worker = next(node for node in tree.body
+                      if isinstance(node, ast.ClassDef) and node.name == 'CaptureWorker')
+        methods = [node for node in worker.body
+                   if isinstance(node, ast.FunctionDef) and node.name in ('shoot', '_c_apply')]
+        cls.capture_methods = {'qhy_c': C, 'logger': logging.getLogger(__name__)}
+        exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), 'exec'),
+             cls.capture_methods)
+
+    def setUp(self):
+        self.config = copy.deepcopy(CONFIG)
+        self.config['CCD_CONFIG']['NIGHT']['GAIN'] = 22
+        self.feedback = Queue()
+        self.gate = C.FrameGate(self.config, self.feedback, [0, 0])
+        self.gate.set_mode('night')
+        self.submissions = []
+        self.capture = SimpleNamespace(
+            c_gate=self.gate,
+            _expUtils=SimpleNamespace(EXPOSURE_CURRENT=0., GAIN_CURRENT=1),
+            indiclient=SimpleNamespace(setCcdExposure=Mock(side_effect=self.record_submission)),
+        )
+
+    def record_submission(self, exposure, gain, binning, *, sync, timeout, sqm_exposure):
+        self.gate.property('CCD_EXPOSURE', {'CCD_EXPOSURE_VALUE': exposure})
+        self.submissions.append(((exposure, gain, binning), sqm_exposure))
+
+    def apply(self, settings):
+        self.capture_methods['_c_apply'](self.capture, settings)
+
+    def start(self, settings=None):
+        sqm = settings is not None
+        if settings is None:
+            exp = self.capture._expUtils
+            settings = (exp.EXPOSURE_NEXT, exp.GAIN_NEXT, exp.BINNING_NEXT)
+        self.capture_methods['shoot'](self.capture, *settings, sync=False, sqm_exposure=sqm)
+        return self.gate.pending
+
+    def queue_ack(self, command, proposal=None, ok=True):
+        hd = frame(command)
+        hd[0].data[0, 0] = command['sequence']
+        self.gate.frame(hd)
+        ack = {'command': command, 'ok': ok, 'proposal': proposal}
+        self.feedback.put(ack)
+        return ack
+
+    def poll(self, idle=True):
+        settings = self.gate.poll(idle)
+        if settings is not None:
+            self.apply(settings)
+
+    def accept(self, ordinary, proposal):
+        self.apply(ordinary)
+        self.queue_ack(self.start(), proposal)
+        self.poll()
+
+    def start_sqm(self):
+        return self.start((2., 3, 1))
+
+    def test_actual_submission_preserves_accepted_ordinary_proposal(self):
+        cases = (
+            ((9.960938, 19, 1), (4.980469, 19, 1)),
+            ((8.971049, 7, 1), (11.213811, 7, 1)),
+            ((15., 20, 1), (15., 21, 1)),
+            ((1., 5, 1), (1., 5, 1)),
+        )
+        for ordinary, proposal in cases:
+            with self.subTest(proposal=proposal):
+                self.setUp()
+                self.accept(ordinary, proposal)
+                sqm = self.start_sqm()
+                self.assertEqual(sqm['kind'], 'sqm')
+                self.poll()
+                self.assertIs(self.gate.pending, sqm)
+                ack = self.queue_ack(sqm)
+                self.poll(idle=False)
+                self.assertIs(self.gate.pending, sqm)
+                self.assertEqual(len(self.submissions), 2)
+                self.poll()
+                resumed = self.start()
+                self.assertEqual(self.submissions, [(ordinary, False), ((2., 3, 1), True),
+                                                    (proposal, False)])
+                self.assertEqual(resumed['kind'], 'normal')
+                self.assertEqual(resumed['sequence'], sqm['sequence'] + 1)
+
+                self.queue_ack(resumed, (.75, 5, 1))
+                self.poll()
+                self.feedback.put(ack)
+                self.poll()
+                self.start()
+                self.assertEqual(self.submissions[-1], ((.75, 5, 1), False))
+                self.assertIsNone(self.gate.fault)
+
+    def test_bounds_change_discards_proposal(self):
+        self.accept((4., 7, 1), (8., 7, 1))
+        sqm = self.start_sqm()
+        self.config['CCD_EXPOSURE_MAX'] = 5.
+        self.queue_ack(sqm)
+        self.poll()
+        self.start()
+        self.assertEqual(self.submissions[-1], ((4., 7, 1), False))
+
+    def test_bounds_change_after_sqm_ack_blocks_invalid_dispatch(self):
+        self.accept((4., 7, 1), (8., 7, 1))
+        self.queue_ack(self.start_sqm())
+        self.poll()
+        self.config['CCD_EXPOSURE_MAX'] = 5.
+        self.start()
+        self.assertEqual(len(self.submissions), 2)
+        self.assertEqual(self.gate.shared[0], 2)
+        self.assertIn('outside mode limits', self.gate.fault)
+
+    def test_epoch_change_discards_even_in_bounds_proposal(self):
+        for when in ('before sqm', 'during sqm', 'after sqm'):
+            with self.subTest(when=when):
+                self.setUp()
+                self.accept((4., 7, 1), (8., 7, 1))
+                if when == 'before sqm':
+                    self.gate.set_mode('moon')
+                sqm = self.start_sqm()
+                if when == 'during sqm':
+                    self.gate.set_mode('moon')
+                self.queue_ack(sqm)
+                self.poll()
+                if when == 'after sqm':
+                    self.gate.set_mode('moon')
+                # Same staging as CaptureWorker.reconfigureCcd().
+                self.apply(C.clamp(self.gate.next, self.gate.bounds()))
+                resumed = self.start()
+                self.assertEqual(resumed['epoch'], self.gate.epoch)
+                self.assertEqual(self.submissions[-1], ((4., 7, 1), False))
+
+    def test_sqm_faults_block_ordinary_submission(self):
+        for failure in ('processing failure', 'missing blob', 'missing ack'):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.accept((4., 7, 1), (8., 7, 1))
+                sqm = self.start_sqm()
+                if failure == 'processing failure':
+                    self.queue_ack(sqm, ok=False)
+                elif failure == 'missing blob':
+                    self.gate.sent_time -= 400
+                else:
+                    hd = frame(sqm)
+                    hd[0].data[0, 0] = sqm['sequence']
+                    self.gate.frame(hd)
+                    self.gate.blob_time -= 61
+                self.poll()
+                self.assertEqual(self.gate.shared[0], 2)
+                self.assertIsNotNone(self.gate.fault)
+                self.start()
+                self.assertEqual(len(self.submissions), 2)
+
+    def test_ordinary_dispatch_without_sqm(self):
+        self.accept((4., 7, 1), (8., 7, 1))
+        normal = self.start()
+        self.assertEqual(self.submissions[-1], ((8., 7, 1), False))
+        self.queue_ack(normal, (6., 7, 1))
+        self.poll()
+        self.start()
+        self.assertEqual(self.submissions[-1], ((6., 7, 1), False))
+
+
 class ClippingRegression(unittest.TestCase):
  def sample(self,p,e,adu,clip,epoch=1,mode='night',gain=1,kind='normal'):
   return p.decide(clipping_command(e,gain,epoch,mode,kind),adu,dict(RAW,clipped=clip>=.01,clip_fraction=clip))

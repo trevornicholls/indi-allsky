@@ -573,6 +573,8 @@ class FrameGate:
         self.uniform_count = 0
         self.next = None
         self.ordinary = None
+        # Only a validated ordinary ACK can stage an unconsumed proposal.
+        self.ordinary_proposal_pending = False
 
     def drain_shutdown(self, timeout=60.0):
         """Consume only this session's correlated ACK before graceful replacement.
@@ -598,6 +600,9 @@ class FrameGate:
 
     def set_mode(self, mode):
         if self.mode != mode:
+            if self.ordinary_proposal_pending:
+                self.next = self.ordinary
+                self.ordinary_proposal_pending = False
             self.mode = mode
             self.epoch += 1
             self.shared[1] = self.epoch
@@ -606,6 +611,7 @@ class FrameGate:
         return limits(self.config, self.mode, self.hardware_min, self.hardware_max)
 
     def fail(self, error):
+        self.ordinary_proposal_pending = False
         if self.fault is None:
             self.fault = str(error)
             LOG.error('QHY C halted: %s', error)
@@ -628,6 +634,7 @@ class FrameGate:
             self.shared[0] = 1
             if kind == 'normal':
                 self.ordinary = (e, g, n)
+                self.ordinary_proposal_pending = False
             LOG.info('QHY C request %s', command)
             return command
 
@@ -708,9 +715,17 @@ class FrameGate:
                     if c['epoch'] != self.epoch:
                         self.next = clamp(self.ordinary if c['kind'] == 'sqm' else (c['exposure'], c['gain'], 1), self.bounds())
                     elif c['kind'] == 'sqm':
-                        self.next = clamp(self.ordinary or self.next, self.bounds())
+                        bounds = self.bounds()
+                        if self.ordinary_proposal_pending:
+                            try:
+                                self.next = validate(self.next, bounds)
+                            except ControlError:
+                                self.ordinary_proposal_pending = False
+                        if not self.ordinary_proposal_pending:
+                            self.next = clamp(self.ordinary or self.next, bounds)
                     else:
                         self.next = validate(msg['proposal'], self.bounds())
+                        self.ordinary_proposal_pending = True
                 except (ControlError, KeyError, TypeError) as e:
                     self.fail('invalid feedback proposal: ' + str(e))
                     break
