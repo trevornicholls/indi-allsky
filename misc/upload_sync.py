@@ -436,10 +436,8 @@ class UploadSync(object):
                         'camera_uuid': entry.camera.uuid,
                     }
 
-                    if entry.data:
-                        startrail_metadata['data'] = dict(entry.data)
-                    else:
-                        startrail_metadata['data'] = dict()
+                    startrail_metadata['data'] = dict(entry.data or {})
+                    startrail_metadata['data'].pop('private_trail_v1', None)
 
 
                     # check for thumbnail upload for S3
@@ -770,10 +768,8 @@ class UploadSync(object):
                         'camera_uuid': entry.camera.uuid,
                     }
 
-                    if entry.data:
-                        startrail_metadata['data'] = dict(entry.data)
-                    else:
-                        startrail_metadata['data'] = dict()
+                    startrail_metadata['data'] = dict(entry.data or {})
+                    startrail_metadata['data'].pop('private_trail_v1', None)
 
 
                     # check for thumbnail upload for syncapi

@@ -453,7 +453,7 @@ class CaptureWorker(Process):
                         ### Generate timelapse at end of night
                         yesterday_ref = dayDate - timedelta(days=1)
                         timespec = yesterday_ref.strftime('%Y%m%d')
-                        self._generateNightKeogram(timespec, self.camera_id)  # keogram/st first
+                        self._generateNightKeogram(timespec, self.camera_id, natural=True)  # keogram/st first
                         self._generateNightTimelapse(timespec, self.camera_id)
                         self._uploadAllskyEndOfNight(self.camera_id)
 
@@ -2271,7 +2271,7 @@ class CaptureWorker(Process):
             self.video_q.put({'task_id' : panorama_video_task.id})
 
 
-    def _generateNightKeogram(self, timespec, camera_id, task_state=TaskQueueState.QUEUED):
+    def _generateNightKeogram(self, timespec, camera_id, task_state=TaskQueueState.QUEUED, *, natural=False):
         if not self.config.get('TIMELAPSE_ENABLE', True):
             logger.warning('Timelapse creation disabled')
             return
@@ -2286,6 +2286,7 @@ class CaptureWorker(Process):
 
         jobdata = {
             'action' : 'generateKeogramStarTrails',
+            'natural_dawn_ns': time.time_ns() if natural else None,
             'kwargs' : {
                 'timespec'    : timespec,
                 'night'       : True,

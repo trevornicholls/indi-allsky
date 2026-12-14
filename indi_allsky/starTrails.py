@@ -79,6 +79,7 @@ class StarTrailGenerator(object):
         self.placeholder_adu = 255
 
         self._trail_count = 0
+        self.contributors = []
         self._timelapse_frame_count = 0
         self._timelapse_frame_list = list()
 
@@ -226,7 +227,8 @@ class StarTrailGenerator(object):
         pass  # read only
 
 
-    def processImage(self, file_p, image, binning, adu=None, star_count=None):
+    def processImage(self, file_p, image, binning, adu=None, star_count=None,
+                     *, frame_id=None, stored_stars=None):
         self.process_count += 1
 
         if self.process_count <= self.skip_frames:
@@ -350,6 +352,12 @@ class StarTrailGenerator(object):
 
         ### Here is the magic
         self.trail_image = cv2.max(self.trail_image, image)
+        # Record only incorporated frames. Never run detection just for evidence.
+        self.contributors.append({
+            'image_id': frame_id,
+            'mtime_utc': mtime_datetime_utc.isoformat(),
+            'stars': star_count if star_count is not None else stored_stars,
+        })
 
 
         # Star trail timelapse processing

@@ -30,6 +30,7 @@ from .panorama import cropPanoramaArray
 from .panorama import validatePanoramaAspectRatio
 from .keogram import KeogramGenerator
 from .starTrails import StarTrailGenerator
+from .trailEvidence import save_trail_evidence
 from .miscUpload import miscUpload
 from .aurora import IndiAllskyAuroraUpdate
 from .smoke import IndiAllskySmokeUpdate
@@ -1978,7 +1979,8 @@ class VideoWorker(Process):
                 else:
                     adu, star_count = None, None
 
-                stg.processImage(image_file_p, image_data, entry.binmode, adu=adu, star_count=star_count)
+                stg.processImage(image_file_p, image_data, entry.binmode, adu=adu, star_count=star_count,
+                                 frame_id=entry.id, stored_stars=entry.stars)
 
 
         kg.finalize(keogram_file, camera)
@@ -2059,6 +2061,8 @@ class VideoWorker(Process):
 
 
             startrail_entry.success = True
+            save_trail_evidence(db.session, startrail_entry, startrail_file, task.id, stg.contributors,
+                                natural_dawn_ns=task.data.get('natural_dawn_ns'))
             db.session.commit()
 
 
