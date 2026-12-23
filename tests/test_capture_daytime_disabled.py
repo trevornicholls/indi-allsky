@@ -32,6 +32,7 @@ def _make_worker(monkeypatch, config, states):
     monkeypatch.setattr(capture, 'app', SimpleNamespace(app_context=nullcontext))
 
     worker = object.__new__(capture.CaptureWorker)
+    worker.c_gate = None  # __new__ bypasses the optional QHY gate initialisation
     worker.config = config
     worker.capture_q = queue.Queue()
     worker.night_av = Array('i', [0, 0])
@@ -90,6 +91,9 @@ def _make_worker(monkeypatch, config, states):
         EXPOSURE_CURRENT=1.0,
         EXPOSURE_NEXT=1.0,
         GAIN_NEXT=0,
+        GAIN_MIN_NIGHT=0, GAIN_MAX_NIGHT=20, BINNING_NIGHT=1,
+        GAIN_MIN_DAY=0, GAIN_MAX_DAY=10, BINNING_DAY=1,
+        GAIN_MIN_MOONMODE=0, GAIN_MAX_MOONMODE=5, BINNING_MOONMODE=1,
         BINNING_NEXT=1,
     )
 

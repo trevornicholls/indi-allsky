@@ -127,9 +127,16 @@ class ExposureControllerTests(unittest.TestCase):
                 self.assertLessEqual(c._expUtils.EXPOSURE_NEXT, 15)
                 self.assertGreaterEqual(c._expUtils.EXPOSURE_NEXT, 0.01)
 
+    def test_target_waits_for_night_binning(self):
+        c = controller()
+        c.compare_exposure(75, 10, c.gain_min)
+        self.assertFalse(c.target_adu_found)
+        self.assertEqual(c._expUtils.BINNING_NEXT, c._expUtils.BINNING_NIGHT)
+
     def test_target_boundaries_history_and_zero(self):
         for adu in (65, 75, 85):
             c = controller()
+            c._expUtils.BINNING_NEXT = c._expUtils.BINNING_NIGHT
             c.compare_exposure(adu, 10, c.gain_min)
             self.assertTrue(c.target_adu_found)
             for _ in range(6):
