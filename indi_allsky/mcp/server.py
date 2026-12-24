@@ -1,63 +1,88 @@
-"""INDI Allsky Model Context Protocol (MCP) Server."""
+"""Phase 1 diagnostics. Deliberately independent of Flask and production config."""
 
-import logging
 import argparse
+import os
+import socket
 import sys
-from typing import Optional
+from pathlib import Path
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
-from .tools_config import register_config_tools
-from .tools_images import register_image_tools
-from .tools_simulator import register_simulator_tools
-from .tools_astrometry import register_astrometry_tools
-from .tools_hardware import register_hardware_tools
-from .tools_darks import register_dark_tools
-from .tools_ops import register_ops_tools
-from .tools_ephemeris import register_ephemeris_tools
-from .resources import register_resources
-from .prompts import register_prompts
+from .diagnostics import Diagnostics
 
-logger = logging.getLogger('indi_allsky.mcp')
+Limit = Annotated[int, Field(strict=True, ge=1, le=100)]
+Media = Literal["timelapse", "mini_timelapse", "keogram", "startrails", "startrails_video"]
 
 
-def create_mcp_server(name: str = "indi-allsky-mcp") -> MCPServer:
-    """Instantiate and configure the comprehensive INDI Allsky MCPServer.
+class DiagnosticServer(MCPServer):
+    # The SDK can silently discard extra arguments. Reject them before dispatch.
+    allowed = {
+        "query_image_history": {"limit"},
+        "audit_dark_library": set(),
+        "query_media_catalog": {"media_type", "limit"},
+    }
 
-    Args:
-        name: Identifier name for the MCP server.
+    async def call_tool(self, name, arguments, context=None):
+        if name not in self.allowed:
+            raise ToolError("Unknown diagnostic tool")
+        if not isinstance(arguments, dict) or arguments.keys() - self.allowed[name]:
+            raise ToolError("Unsupported diagnostic arguments")
+        return await super().call_tool(name, arguments, context)
 
-    Returns:
-        Configured MCPServer instance with all tools, resources, and prompts registered.
-    """
-    server = MCPServer(name)
+    def run(self, transport="stdio", **options):
+        if transport != "stdio" or options:
+            raise ValueError("Only local stdio is supported")
+        super().run(transport="stdio")
 
-    # Register toolsets
-    register_config_tools(server)
-    register_image_tools(server)
-    register_simulator_tools(server)
-    register_astrometry_tools(server)
-    register_hardware_tools(server)
-    register_dark_tools(server)
-    register_ops_tools(server)
-    register_ephemeris_tools(server)
 
-    # Register resources & prompt workflows
-    register_resources(server)
-    register_prompts(server)
+def create_mcp_server(database: Path, camera_id: int) -> MCPServer:
+    """The three registrations below are the entire server-side allowlist."""
+    reader = Diagnostics(database, camera_id)
+    server = DiagnosticServer("indi-allsky-diagnostics")
+
+    @server.tool()
+    def query_image_history(limit: Limit = 20) -> list[dict]:
+        """Newest captures first. Timestamp is stored createDate, exposure in seconds."""
+        return reader.history(limit)
+
+    @server.tool()
+    def audit_dark_library() -> dict[str, int]:
+        """Count all and active dark records for the selected camera."""
+        return reader.darks()
+
+    @server.tool()
+    def query_media_catalog(media_type: Media, limit: Limit = 20) -> list[dict]:
+        """Newest generated product records. Success is local generation only."""
+        return reader.media(media_type, limit)
 
     return server
 
 
-def main(transport: str = "sse", host: str = "0.0.0.0", port: int = 8000) -> None:
-    """CLI entry point for running the MCP server."""
-    server = create_mcp_server()
-    if transport == "sse":
-        server.run(transport="sse", host=host, port=port)
-    elif transport == "streamable-http":
-        server.run(transport="streamable-http", host=host, port=port)
-    else:
-        server.run(transport="stdio")
+def _offline(event, args):
+    # Local event loops use socketpair. Never open an IP socket or connect out.
+    if event in ("socket.bind", "socket.connect", "socket.getaddrinfo") or (
+        event == "socket.__new__" and args[1] in (socket.AF_INET, socket.AF_INET6)
+    ):
+        raise PermissionError("Network unavailable in diagnostic mode")
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--transport", choices=["stdio"], default="stdio")
+    parser.add_argument("--database", required=True, type=Path)
+    parser.add_argument("--camera-id", required=True, type=int)
+    args = parser.parse_args()
+    if os.geteuid() == 0:
+        parser.error("Use an unprivileged diagnostic account")
+    sys.addaudithook(_offline)
+    try:
+        server = create_mcp_server(args.database, args.camera_id)
+    except (OSError, ValueError):
+        parser.error("Invalid diagnostic database or camera")
+    server.run(transport="stdio")
 
 
 if __name__ == "__main__":
