@@ -1,10 +1,11 @@
 """Reviewed, flat subset of the real Config UI. Never enumerate hidden keys to clients."""
 
 import math
+from copy import deepcopy
 from collections import Counter
 
 from wtforms import BooleanField, FloatField, Form, IntegerField, SelectField
-from wtforms.fields.core import UnboundField
+from .capture_schema import MODE_FIELDS, counts, inventory, tabs
 
 from ..flask.forms import IndiAllskyConfigForm
 
@@ -27,34 +28,41 @@ SafeForm = type("SafeForm", (Form,), {
 })
 
 
+CAPTURE_FIELDS = {**FIELDS, **dict.fromkeys(MODE_FIELDS, "camera")}
+CaptureForm = type("CaptureForm", (SafeForm,), {
+    name: getattr(IndiAllskyConfigForm, name) for name in MODE_FIELDS
+})
+
+
 class Rejected(Exception):
     """Only fixed, public messages may cross the SDK boundary."""
 
 
-def require_fields(names):
-    if not names or any(name not in FIELDS for name in names):
+def require_fields(names, bounds=None):
+    allowed = CAPTURE_FIELDS if bounds else FIELDS
+    if not names or any(name not in allowed or name not in tabs() for name in names):
         raise Rejected("Unsupported setting")
 
 
-def _classify(name, field):
-    # Triage aids only. No classification grants permission.
-    if name in FIELDS:
-        return "reviewed"
-    if name.startswith(("CCD_", "IMAGE_STRETCH__", "WHITE_BALANCE_", "DETECT_")) and (
-        field.field_class in (BooleanField, FloatField, IntegerField)
-        and not any(word in name for word in ("MASK", "PATH", "URL", "PORT", "DEVICE", "KEY"))
-    ):
-        return "pending_review"
-    return "restricted_or_unclassified"
-
-
-def discover():
-    counts = Counter(_classify(name, field) for name, field in vars(IndiAllskyConfigForm).items()
-                     if isinstance(field, UnboundField))
+def discover(bounds=None):
+    allowed = CAPTURE_FIELDS if bounds else FIELDS
+    require_fields(allowed, bounds)
+    coverage = Counter(status for _, status in inventory(allowed).values())
     settings = {}
-    for field in SafeForm():
+    for field in (CaptureForm if bounds else SafeForm)():
         name = field.name
-        spec = {"label": field.label.text, "type": _TYPES[type(field)], "group": FIELDS[name]}
+        spec = {"label": field.label.text, "type": _TYPES[type(field)],
+                "group": allowed[name], "tab": tabs()[name]}
+        if name in MODE_FIELDS:
+            mode, key = MODE_FIELDS[name]
+            if key == "GAIN":
+                spec.update(camera_range=[bounds.min_gain, bounds.max_gain],
+                            type="integer", writable=True,
+                            role="floor" if mode == "DAY" else "ceiling",
+                            floor_field="CCD_CONFIG__DAY__GAIN")
+            else:
+                spec.update(camera_range=[bounds.min_bin, bounds.max_bin],
+                            controller_values=[1], writable=False)
         if name in EXPOSURE:
             spec.update(unit="seconds", precision=6)
         if name in EXPOSURE[1:]:
@@ -70,7 +78,7 @@ def discover():
             spec["choices"] = [dict(value=value, label=label) for value, label in field.choices]
         settings[name] = spec
     return {
-        "settings": settings, "coverage": dict(counts),
+        "settings": settings, "coverage": dict(coverage), "tabs": counts(allowed),
         "constraints": [
             "Default and minimum exposures must not exceed maximum exposure.",
             "CLAHE uses the corresponding day or night contrast switch.",
@@ -79,11 +87,12 @@ def discover():
     }
 
 
-def validate(values, changed=()):
+def validate(values, changed=(), bounds=None):
     """Strict JSON types before WTForms coercion. Validate the resulting combination."""
-    require_fields(values)
+    require_fields(values, bounds)
+    form = CaptureForm if bounds else SafeForm
     clean = {}
-    for field in SafeForm():
+    for field in form():
         name = field.name
         value = values.get(name)
         kind = _TYPES[type(field)]
@@ -100,7 +109,7 @@ def validate(values, changed=()):
         else:
             raise Rejected("Invalid or unavailable setting value")
         clean[name] = value
-    if not SafeForm(data=clean).validate():
+    if not form(data=clean).validate():
         raise Rejected("Setting failed application validation")
     # Match AjaxConfigView's six-decimal storage after raw input validation.
     for name in EXPOSURE:
@@ -113,5 +122,24 @@ def validate(values, changed=()):
     return clean
 
 
-def project(data):
-    return validate({key: data.get(key) for key in FIELDS})
+def apply_patch(data, patch):
+    result = deepcopy(data)
+    for name, value in patch.items():
+        if name in MODE_FIELDS:
+            mode, key = MODE_FIELDS[name]
+            result["CCD_CONFIG"][mode][key] = value
+        else:
+            result[name] = value
+    return result
+
+
+def project(data, bounds=None):
+    values = {key: data.get(key) for key in FIELDS}
+    if bounds:
+        try:
+            for name, (mode, key) in MODE_FIELDS.items():
+                values[name] = data["CCD_CONFIG"][mode][key]
+            bounds.check(data)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise Rejected("Incompatible camera settings") from None
+    return validate(values, bounds=bounds)
