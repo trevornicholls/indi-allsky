@@ -138,7 +138,7 @@ from .youtube_views import YoutubeCallbackView
 from .youtube_views import YoutubeRefreshAuthView
 from .youtube_views import YoutubeRevokeAuthView
 
-from ..exceptions import ConfigSaveException
+from ..exceptions import ConfigSaveException, RestoreConflict
 from ..exceptions import NotFound
 
 
@@ -4565,7 +4565,7 @@ class AjaxConfigView(BaseView):
 
         if policy == self.indi_allsky_config.get('MCP'):
             policy = None
-        if config_note.startswith('MCP1 '):
+        if mcp_policy.reserved_note(config_note):
             return jsonify(form_global=['Reserved revision note']), 400
 
         # save new config
@@ -11123,7 +11123,15 @@ class AjaxConfigRestoreView(BaseView):
         try:
             # replace config
             self._indi_allsky_config_obj.config = config_dict
-            self._indi_allsky_config_obj.save(username, 'Manual config restore from upload', restoring=True)
+            # Only an authenticated administrator can intentionally replace reviewed values.
+            authenticated = mcp_policy.admin(current_user, app.config['LOGIN_DISABLED'])
+            confirmed = request.form.getlist('CONFIRM_REVIEWED') if authenticated else ()
+            self._indi_allsky_config_obj.save(username, 'Manual config restore from upload',
+                                               restoring=True, confirmed=confirmed)
+        except RestoreConflict as conflict:
+            if authenticated:
+                return jsonify(confirm_reviewed=conflict.fields), 409
+            return jsonify(form_global=['Administrator sign-in required for this restore.']), 403
         except ConfigSaveException as e:
             error_data = {
                 'form_global' : ['Please fix the errors above'],

@@ -180,7 +180,7 @@ $('#form_config_restore').on('submit', function() {
         }
     });
 
-    $.ajax({
+    const restoreRequest = {
         type: "POST",
         url: "{{ url_for('indi_allsky.ajax_config_restore_view') }}",
         processData: false,
@@ -208,6 +208,18 @@ $('#form_config_restore').on('submit', function() {
             $("#RESET_KEYS").prop('checked', false);
         },
         error: function(rdata){
+            const conflicts = rdata.responseJSON?.confirm_reviewed;
+            if (rdata.status === 409 && Array.isArray(conflicts)) {
+                if (!formData.has('CONFIRM_REVIEWED') &&
+                    window.confirm('Replace these approved settings? MCP permissions will stay unchanged.\n' +
+                                   conflicts.join(', '))) {
+                    conflicts.forEach(key => formData.append('CONFIRM_REVIEWED', key));
+                    $.ajax(restoreRequest);
+                    return;
+                }
+                $("#restore-button").attr("class", defaultRestoreBtnClass).html(defaultRestoreBtnHtml);
+                return;
+            }
             $("#restore-button").attr("class", "tw:btn tw:btn-sm tw:btn-error tw:h-11 tw:px-6 tw:gap-2 tw:font-bold tw:uppercase tw:tracking-wider tw:shadow-sm");
             $("#restore-button").html(
                 '<i class="tw:icon-[lucide--x] tw:w-4 tw:h-4"></i> Restore Failed'
@@ -225,7 +237,8 @@ $('#form_config_restore').on('submit', function() {
                 fields[key].error.css({'display' : 'block'});
             });
         },
-    });
+    };
+    $.ajax(restoreRequest);
 });
 
 function init() {

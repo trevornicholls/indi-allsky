@@ -1,5 +1,16 @@
 """Shared policy vocabulary. Importing this must not require the optional MCP SDK."""
 
+import re
+
+
+# Canonical native audit format. LIKE is case insensitive on SQLite.
+AUDIT_NOTE = re.compile(r"MCP1 ([1-9][0-9]*) (0|[1-9][0-9]*) ([0-9a-f]{64})")
+
+
+def reserved_note(note):
+    return bool(re.match(r"^MCP1(?:\s|$)", note.lstrip(), re.IGNORECASE))
+
+
 AREAS = {
     "CAPTURE": "Capture & image processing",
     "PRESENTATION": "Presentation & derived media",

@@ -1,9 +1,8 @@
 """Fixed SQLite projections shared by the read-only host and the WebUI reviewer."""
 import hashlib
 import json
-import re
 
-from ..mcp_policy import permits
+from ..mcp_policy import AUDIT_NOTE, permits
 from ..exposure.qhy5lii_c import limits
 from .capture_schema import CameraBounds
 from .setting_schema import (CAPTURE_FIELDS, Rejected, apply_patch, discover,
@@ -100,9 +99,10 @@ class CaptureSettings:
         row = self.conn.execute(
             "SELECT note FROM config WHERE id=? AND user_id IS NOT NULL AND note LIKE 'MCP1 %'",
             (revision,)).fetchone()
-        if not row or not re.fullmatch(r"MCP1 [0-9]+ [0-9]+ [0-9a-f]{64}", row[0]):
+        match = row and AUDIT_NOTE.fullmatch(row[0])
+        if not match:
             raise Rejected("No recorded change")
-        _, parent, undo, fingerprint = row[0].split()
+        parent, undo, fingerprint = match.groups()
         parent = int(parent)
         if not 0 < parent < revision:
             raise Rejected("Invalid change history")

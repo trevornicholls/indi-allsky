@@ -28,7 +28,7 @@ from sqlalchemy.orm.exc import NoResultFound
 
 from . import mcp_policy
 from .version import __config_level__
-from .exceptions import ConfigSaveException
+from .exceptions import ConfigSaveException, RestoreConflict
 
 
 app = create_app()
@@ -1283,7 +1283,7 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
             db.session.rollback()
             raise
 
-    def save(self, username, note, *, policy=None, restoring=False):
+    def save(self, username, note, *, policy=None, restoring=False, confirmed=()):
         self._commit_attempted = False
         try:
             head = self._locked_latest()
@@ -1305,7 +1305,9 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
             else:
                 self.config.pop("MCP", None)
             if restoring and head:
-                self._protect_reviewed(head)
+                conflicts = self._restore_conflicts(head)
+                if conflicts and conflicts != set(confirmed):
+                    raise RestoreConflict(conflicts)
             self._validateConfig()
             config, encrypted = self._encryptPasswords()
             return self._setConfigEntry(config, user_entry, note, encrypted)
@@ -1316,26 +1318,50 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
             db.session.rollback()
             raise
 
-    def _protect_reviewed(self, head):
-        # An import has no trustworthy base. Reject it if it would undo a
-        # previously approved setting. Never replay permissions from a backup.
-        from .mcp.setting_schema import CAPTURE_FIELDS
-        def get(data, name):
-            for part in name.split("__"):
+    def _restore_conflicts(self, head):
+        """Only the most recent edit of each incoming change may need approval."""
+        from .mcp.proposals import EDITABLE
+        missing = object()
+
+        def get(data, key):
+            for part in key.split("__"):
+                if not isinstance(data, dict) or part not in data:
+                    return missing
                 data = data[part]
             return data
-        rows = IndiAllSkyDbConfigTable.query.filter(IndiAllSkyDbConfigTable.note.like("MCP1 %"))
-        for change in rows:
-            try:
-                parent = db.session.get(IndiAllSkyDbConfigTable, int(change.note.split()[1]))
-                if parent is None:
-                    raise ValueError
-                for key in CAPTURE_FIELDS:
-                    if (get(change.data, key) != get(parent.data, key)
-                            and get(self.config, key) != get(head.data, key)):
-                        raise ConfigSaveException("Restore conflicts with reviewed settings")
-            except (KeyError, TypeError, ValueError, IndexError):
-                raise ConfigSaveException("Cannot verify reviewed settings") from None
+
+        pending = {k for k in EDITABLE if get(self.config, k) != get(head.data, k)}
+        conflicts = set()
+        if not pending:
+            return conflicts
+
+        table = IndiAllSkyDbConfigTable
+        newer = head
+        history = table.query.filter(table.id < head.id).order_by(table.id.desc()).yield_per(8)
+        for older in history:
+            audit = mcp_policy.AUDIT_NOTE.fullmatch(newer.note)
+            if audit and int(audit[1]) != older.id:
+                logger.warning("Skipping MCP revision %d with missing parent", newer.id)
+                audit = None
+            for key in tuple(pending):
+                before, after = get(older.data, key), get(newer.data, key)
+                if before == after:
+                    continue
+                # Stop even on an ordinary edit. A later edit back to the
+                # approved value does not reinstate the old approval.
+                pending.remove(key)
+                if audit and newer.user_id is not None:
+                    if before is missing or after is missing:
+                        logger.warning("Skipping missing field %s at revision %d", key, newer.id)
+                    else:
+                        conflicts.add(key)
+            if not pending:
+                break
+            newer = older
+        else:
+            if mcp_policy.AUDIT_NOTE.fullmatch(newer.note):
+                logger.warning("Skipping MCP revision %d with missing parent", newer.id)
+        return conflicts
 
     def _validateConfig(self):
         skip_keys = [
@@ -1673,6 +1699,30 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
             self._load(**kwargs)
 
 
+    def mcp_revoke(self, **kwargs):
+        """Local operator recovery when the authenticated tab is unavailable."""
+        with app.app_context():
+            head = self._locked_latest()
+            if not head or not mcp_policy.valid(head.data.get("MCP")) or not head.data["MCP"]["ENABLE"]:
+                logger.info("MCP is already disabled")
+                return
+            actor = IndiAllSkyDbUserTable.query.filter_by(username="system").one()
+            policy = dict(head.data["MCP"], ENABLE=False)
+            self._setConfigEntry({**head.data, "MCP": policy}, actor,
+                                 "CLI revoke MCP access", head.encrypted)
+            logger.info("MCP disabled at revision %d", self.config_id)
+
+    def _restore(self, note, interactive):
+        try:
+            self.save("system", note, restoring=True)
+        except RestoreConflict as conflict:
+            # Never hold the SQLite writer reservation while waiting for input.
+            if not interactive:
+                raise
+            if input(f"{conflict}. Replace these settings? [y/n] ").lower() != "y":
+                sys.exit(1)
+            self.save("system", note, restoring=True, confirmed=conflict.fields)
+
     def _remember_head(self):
         try:
             self._config_id = self._getConfigEntry().id
@@ -1710,7 +1760,7 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
         self.config.update(c)
 
         logger.info('Loading configuration from file')
-        self.save('system', 'Load config: {0:s}'.format(f_config.name), restoring=True)
+        self._restore('Load config: {0:s}'.format(f_config.name), interactive=sys.stdin.isatty())
 
 
     def update_level(self, **kwargs):
@@ -1819,7 +1869,8 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
         self._config.update(deepcopy(revert_entry.data))
 
         logger.info('Reverting configuration')
-        self.save('system', 'Revert to config: {0:d}'.format(revert_entry.id), restoring=True)
+        self._config = self._decrypt_passwords()
+        self._restore('Revert to config: {0:d}'.format(revert_entry.id), interactive=True)
 
 
     def dump(self, **kwargs):

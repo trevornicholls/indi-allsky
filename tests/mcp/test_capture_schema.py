@@ -219,12 +219,19 @@ def test_stale_automatic_restore_and_revert(encrypted, monkeypatch):
         assert stale.config_id == 1
         assert db.session.get(Revision, 5).data["ALLSKYMAP"]["API_KEY_E"] == row["ALLSKYMAP"]["API_KEY_E"]
         monkeypatch.setattr("builtins.input", lambda _: "y")
+        saved.config["IMAGE_SCALE"] = 80
         with pytest.raises(ConfigSaveException, match="conflicts"):
-            IndiAllSkyConfigUtil()._revert(config_id=1)
+            saved.save("system", "Unattended import", restoring=True)
+        saved.config["IMAGE_SCALE"] = 79
         saved.config["MCP"] = stale.config["MCP"]
         saved.save("system", "Upload", restoring=True)
         assert IndiAllSkyConfig().config["MCP"] == disabled()
         assert IndiAllSkyConfig().config["IMAGE_SCALE"] == 79
+        IndiAllSkyConfigUtil()._revert(config_id=1)
+        restored = IndiAllSkyConfig()
+        assert restored.config["IMAGE_SCALE"] == stale.config["IMAGE_SCALE"]
+        assert restored.config["MCP"] == disabled()
+        assert restored.config["ALLSKYMAP"]["API_KEY"] == "disposable"
 
 
 @pytest.mark.parametrize("setting,value", [
@@ -241,3 +248,77 @@ def test_effective_exposure_ceiling(encrypted, setting, value):
         view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
         with pytest.raises(Rejected):
             view.prepare(1, {"CCD_EXPOSURE_MAX": 11})
+
+
+@pytest.mark.parametrize("case", ["normal", "missing_parent", "ordinary_note", "superseded",
+                                  "missing_field", "orphan_edit", "changed_back"])
+def test_unattended_upgrade_reload(encrypted, case, tmp_path, monkeypatch, caplog):
+    import json
+    from indi_allsky.config import IndiAllSkyConfig, IndiAllSkyConfigUtil
+    from indi_allsky.mcp.proposals import CaptureSettings, audit_note
+
+    with app.app_context():
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        proposal = view.prepare(1, {"IMAGE_SCALE": 79})
+        note = audit_note(proposal)
+        parent = db.session.get(Revision, 1)
+        changed = deepcopy(parent.data)
+        changed["IMAGE_SCALE"] = 79
+        if case == "ordinary_note":
+            note = "mcp1 enabled for testing"
+        if case == "missing_field":
+            parent.data = {k: v for k, v in parent.data.items() if k != "IMAGE_SCALE"}
+        db.session.add(_revision(changed, note, True))
+        db.session.commit()
+        if case in ("missing_parent", "orphan_edit"):
+            monkeypatch.setattr("builtins.input", lambda _: "y")
+            IndiAllSkyConfigUtil()._delete(config_id=1)
+        if case in ("superseded", "changed_back"):
+            edit = IndiAllSkyConfig()
+            edit.config["IMAGE_SCALE"] = 74
+            edit.save("system", "Intentional later change")
+            if case == "changed_back":
+                edit.config["IMAGE_SCALE"] = 79
+                edit.save("system", "Intentional return to old value")
+        cfg = IndiAllSkyConfig()
+        payload = deepcopy(cfg.config)
+        payload["MCP"] = disabled()
+        payload["LOCATION_ELEVATION"] = 77
+        if case in ("superseded", "changed_back", "missing_field", "orphan_edit"):
+            payload["IMAGE_SCALE"] = 73
+        path = tmp_path / "reload.json"
+        path.write_text(json.dumps(payload))
+        with path.open() as source:
+            IndiAllSkyConfigUtil()._load(config=source, force=True)
+        result = IndiAllSkyConfig()
+        assert result.config["MCP"] == cfg.config["MCP"]
+        assert result.config["IMAGE_SCALE"] == payload["IMAGE_SCALE"]
+        assert result.config["LOCATION_ELEVATION"] == 77
+        if case in ("missing_field", "orphan_edit"):
+            assert "Skipping" in caplog.text
+        if case == "missing_parent":
+            view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+            with pytest.raises(Rejected):
+                view.prepare(result.config_id, {"IMAGE_SCALE": None}, undo=2)
+
+
+def test_owner_revoke_without_login(encrypted, monkeypatch):
+    from indi_allsky.config import IndiAllSkyConfigUtil
+    monkeypatch.setitem(app.config, "LOGIN_DISABLED", True)
+    with app.app_context():
+        before = deepcopy(db.session.get(Revision, 1).data)
+    IndiAllSkyConfigUtil().mcp_revoke()
+    IndiAllSkyConfigUtil().mcp_revoke()
+    with app.app_context():
+        assert Revision.query.count() == 2
+        before["MCP"]["ENABLE"] = False
+        assert db.session.get(Revision, 2).data == before
+
+
+def test_exact_audit_notes():
+    from indi_allsky.mcp_policy import AUDIT_NOTE, reserved_note
+    valid = "MCP1 4 0 " + "a" * 64
+    assert AUDIT_NOTE.fullmatch(valid)
+    for note in (valid.lower(), valid + " ", "Mcp1 note", " MCP1 note", "MCP1 0 0 " + "a" * 64):
+        assert reserved_note(note)
+        assert not AUDIT_NOTE.fullmatch(note)

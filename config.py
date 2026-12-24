@@ -36,6 +36,7 @@ if __name__ == "__main__":
             'update_level',     # update config functional level
             'edit',             # edit config in cli
             'revert',           # revert to an older config --id
+            'mcp_revoke',       # disable only, even without WebUI login
             'user_count',       # return count of active users to STDOUT
             'delete',           # deletes config by --id
             'flush',            # deletes all configs

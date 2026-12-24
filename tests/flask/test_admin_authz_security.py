@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 import os
 import tempfile
 from pathlib import Path
@@ -73,7 +74,7 @@ def admin_env(tmp_path, monkeypatch):
 
     with app.app_context():
         db.create_all()
-        cfg = dict(IndiAllSkyConfigBase._base_config)
+        cfg = deepcopy(IndiAllSkyConfigBase._base_config)
         cfg['IMAGE_FOLDER'] = str(image_dir)
         cfg['WEBSOCKET_API_KEY'] = 'dedicated-ws-key'
         cfg['FILETRANSFER']['PASSWORD'] = 'FTP_SECRET_VALUE'
@@ -261,6 +262,8 @@ def test_mcp_admin_save(admin_env):
     page = client.get('/indi-allsky/config')
     token = re.search(rb'X-CSRFToken", "([^"]+)"', page.data).group(1).decode()
     assert client.post('/indi-allsky/ajax/config', json=data).status_code == 400
+    reserved = dict(data, CONFIG_NOTE="mCp1 enabled for testing")
+    assert client.post('/indi-allsky/ajax/config', json=reserved, headers={'X-CSRFToken': token}).status_code == 400
     result = client.post('/indi-allsky/ajax/config', json=data, headers={'X-CSRFToken': token})
     assert result.status_code == 200, list(result.json)
     revision = result.json['config_revision']
@@ -327,7 +330,6 @@ def test_concurrent_config_writers(admin_env):
 
 
 def test_independent_operator_approval(admin_env):
-    from copy import deepcopy
     import re
 
     from indi_allsky.mcp.proposals import CaptureSettings, audit_note
@@ -374,3 +376,33 @@ def test_independent_operator_approval(admin_env):
     assert client.post(path, json=approve, headers=headers).status_code == 409
     app.config["LOGIN_DISABLED"] = True
     assert client.post(path, json=preview, headers=headers).status_code == 403
+
+
+def test_explicit_admin_restore_keeps_revocation(admin_env):
+    from io import BytesIO
+    from indi_allsky.mcp_policy import disabled
+    client = admin_env["app"].test_client()
+    assert _login(client, "admin", "AdminPass123!").status_code == 200
+    parent = db.session.get(IndiAllSkyDbConfigTable, admin_env["config_id"])
+    original = deepcopy(parent.data)
+    original["MCP"] = dict(disabled(), ENABLE=True, CAPTURE="write")
+    changed = dict(parent.data, IMAGE_SCALE=71, MCP=disabled())
+    revision = IndiAllSkyDbConfigTable(data=changed, user_id=1, level=parent.level,
+                                       note=f"MCP1 {parent.id} 0 " + "a" * 64)
+    db.session.add(revision)
+    db.session.commit()
+
+    def restore(expected, confirmed=()):
+        return client.post("/indi-allsky/ajax/config/restore", data={
+            "CONFIG_REVISION": str(expected), "CONFIRM_REVIEWED": list(confirmed),
+            "CONFIG_UPLOAD": (BytesIO(json.dumps(original).encode()), "restore.json"),
+        })
+
+    assert restore(parent.id).status_code == 409
+    first = restore(revision.id)
+    assert first.status_code == 409 and first.json == {"confirm_reviewed": ["IMAGE_SCALE"]}
+    assert restore(revision.id, ["TARGET_ADU"]).status_code == 409
+    assert restore(revision.id, first.json["confirm_reviewed"]).status_code == 200
+    latest = IndiAllSkyDbConfigTable.query.order_by(IndiAllSkyDbConfigTable.id.desc()).first()
+    assert latest.data["IMAGE_SCALE"] == original["IMAGE_SCALE"]
+    assert latest.data["MCP"] == disabled()

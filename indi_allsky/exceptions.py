@@ -27,6 +27,12 @@ class ConfigSaveException(Exception):
     pass
 
 
+class RestoreConflict(ConfigSaveException):
+    def __init__(self, fields):
+        self.fields = sorted(fields)
+        super().__init__("Restore conflicts with reviewed settings: " + ", ".join(self.fields))
+
+
 class BadImage(Exception):
     pass
 
