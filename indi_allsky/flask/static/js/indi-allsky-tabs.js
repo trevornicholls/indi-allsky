@@ -58,7 +58,9 @@
 
         // Open any collapsed accordion section that contains this field
         const collapse = el.closest('.tw\\:collapse, .collapse');
-        if (collapse) {
+        if (collapse instanceof HTMLDetailsElement) {
+            collapse.open = true;
+        } else if (collapse) {
             const checkbox = collapse.querySelector('input[type="checkbox"]');
             if (checkbox) {
                 checkbox.checked = true;
@@ -99,6 +101,10 @@
             if (actualTab) activeTab = actualTab;
         }
 
+        // Legacy MCP tab links now lead to its section in Admin.
+        if (activeTab === 'mcp' && document.querySelector('#nav-admin #nav-mcp')) {
+            activeTab = 'admin';
+        }
         if (showTab(activeTab)) {
             if (field) highlightField(field);
             history.replaceState(null, '', '#' + activeTab + (field ? '-' + field : ''));
