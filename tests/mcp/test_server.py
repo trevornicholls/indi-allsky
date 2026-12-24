@@ -9,6 +9,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from indi_allsky.mcp.diagnostics import Diagnostics
 from indi_allsky.mcp.server import create_mcp_server, main
+from indi_allsky.mcp_policy import disabled
+
+
+def enabled_server(snapshot, camera_id):
+    policy = dict(disabled(), ENABLE=True, CAPTURE="read", PRESENTATION="read")
+    return create_mcp_server(snapshot, camera_id, policy_reader=lambda: policy)
+
 
 MEDIA = {
     'timelapse': 'video', 'mini_timelapse': 'minivideo', 'keogram': 'keogram',
@@ -53,7 +60,7 @@ def call(server, name, **args):
 
 
 def test_inventory_and_denials(snapshot):
-    server = create_mcp_server(snapshot, 1)
+    server = enabled_server(snapshot, 1)
     tools = asyncio.run(server.list_tools())
     assert {tool.name for tool in tools} == {
         'query_image_history', 'audit_dark_library', 'query_media_catalog'}
@@ -77,18 +84,22 @@ def test_inventory_and_denials(snapshot):
 
 
 def test_projections(snapshot):
-    server = create_mcp_server(snapshot, 1)
-    rows = call(server, 'query_image_history')['result']
+    server = enabled_server(snapshot, 1)
+    reply = call(server, 'query_image_history')
+    assert reply['source'] == 'static_snapshot' and reply['camera_id'] == 1
+    assert reply['freshness'] == 'snapshot age unknown' and reply['latest_image_age_seconds'] is None
+    assert reply['queried_at_utc'].endswith('+00:00')
+    rows = reply['result']
     assert rows == [
         dict(timestamp='2026-12-23T00:00:01', stars=0, sqm=18.2, adu=54.1, exposure=10, gain=2),
         dict(timestamp='2026-12-22T23:59:59', stars=None, sqm=None, adu=41, exposure=8, gain=1)]
     assert call(server, 'query_image_history', limit=1)['result'] == rows[:1]
-    assert call(server, 'audit_dark_library') == dict(total=2, active=1)
+    assert call(server, 'audit_dark_library')['result'] == dict(total=2, active=1)
     for name in MEDIA:
         assert call(server, 'query_media_catalog', media_type=name)['result'] == [
             dict(day_date='2026-12-22', night=True, success=True, frames=241)]
-    empty = create_mcp_server(snapshot, 3)
-    assert call(empty, 'audit_dark_library') == dict(total=0, active=0)
+    empty = enabled_server(snapshot, 3)
+    assert call(empty, 'audit_dark_library')['result'] == dict(total=0, active=0)
     assert call(empty, 'query_image_history')['result'] == []
 
 
@@ -97,13 +108,13 @@ def test_invalid_values_never_echo(snapshot):
         db.execute("UPDATE image SET stars='SECRET', sqm='SECRET', createDate='SECRET'")
         db.execute("UPDATE video SET dayDate='SECRET', frames='SECRET', success='SECRET'")
         db.commit()
-    server = create_mcp_server(snapshot, 1)
+    server = enabled_server(snapshot, 1)
     assert call(server, 'query_image_history')['result'][0]['timestamp'] is None
     assert call(server, 'query_media_catalog', media_type='timelapse')['result'][0]['frames'] is None
 
 
 def test_limits(snapshot):
-    server = create_mcp_server(snapshot, 1)
+    server = enabled_server(snapshot, 1)
     for limit in (-1, 0, 101, True, '5', None):
         with pytest.raises(ToolError):
             asyncio.run(server.call_tool('query_image_history', {'limit': limit}))
@@ -186,3 +197,22 @@ def test_query_work_bound(snapshot):
         db.commit()
     with pytest.raises(ToolError, match='^Diagnostic data unavailable$'):
         Diagnostics(snapshot, 1).history(1)
+
+
+def test_direct_mode_requires_protected_wal(snapshot):
+    with pytest.raises(ValueError, match="Restricted WAL"):
+        Diagnostics(snapshot, 1, direct=True)
+    with closing(sqlite3.connect(snapshot)) as db:
+        assert db.execute("pragma journal_mode=WAL").fetchone()[0] == "wal"
+        with pytest.raises(ValueError, match="Restricted WAL"):
+            Diagnostics(snapshot, 1, direct=True)
+
+
+def test_policy_failure_denies_inventory_and_calls(snapshot):
+    def unavailable():
+        raise RuntimeError("SECRET")
+
+    server = create_mcp_server(snapshot, 1, policy_reader=unavailable)
+    assert not asyncio.run(server.list_tools())
+    with pytest.raises(ToolError, match="Unknown diagnostic tool"):
+        call(server, 'audit_dark_library')

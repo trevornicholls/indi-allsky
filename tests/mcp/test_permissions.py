@@ -1,0 +1,140 @@
+"""Policy tests run on synthetic revisions and diagnostic fixtures only."""
+import asyncio
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
+from indi_allsky import mcp_policy as policy
+from indi_allsky.config import IndiAllSkyConfigBase, app
+from indi_allsky.mcp.config_experiment import FixtureWorkspace, create_config_server, _revision
+from indi_allsky.mcp.server import create_mcp_server
+from .test_server import seed
+
+
+def names(server):
+    return {t.name for t in asyncio.run(server.list_tools())}
+
+
+def call(server, tool, **args):
+    return asyncio.run(server.call_tool(tool, args)).structured_content
+
+
+def test_admin_render_and_submission():
+    user = SimpleNamespace(is_authenticated=True, is_admin=True, is_active=True)
+    assert policy.admin(user, False) and not policy.admin(user, True)
+    for attr in vars(user):
+        assert not policy.admin(SimpleNamespace(**{**vars(user), attr: False}), False)
+    defaults = IndiAllSkyConfigBase._base_config["MCP"]
+    assert defaults == policy.disabled() and len(policy.AREAS) == 7
+    with app.app_context():
+        template = app.jinja_env.get_template("config/mcp.html")
+        html = template.render(mcp_policy=defaults, mcp_areas=policy.AREAS, mcp_levels=policy.LEVELS)
+        assert html.count("<select ") == 7 and html.count('value="disabled" selected') == 7
+        assert "checked" not in html
+        app.jinja_env.get_template("config.html")
+    assert policy.submission({}, False, 1) is None
+    data = dict(MCP=dict(defaults, ENABLE=True, CAPTURE="read"), MCP_REVISION=1)
+    assert policy.submission(data, True, 1) == data["MCP"]
+    with pytest.raises(PermissionError):
+        policy.submission(data, False, 1)
+    with pytest.raises(ValueError):
+        policy.submission(data, True, 2)
+
+
+@pytest.mark.parametrize("bad", [None, {}, [], {"ENABLE": True},
+    dict(policy.disabled(), ENABLE=1), dict(policy.disabled(), ENABLE=True, STORAGE="admin"),
+    dict(policy.disabled(), ENABLE=True, CAPTURE="read", EXTRA="write")])
+def test_malformed_fails_closed(bad):
+    assert not policy.permits(bad, "CAPTURE")
+    with pytest.raises(ValueError):
+        policy.submission(dict(MCP=bad, MCP_REVISION=1), True, 1)
+
+
+def test_policy_boundary(tmp_path):
+    snap = tmp_path / "synthetic.sqlite"
+    seed(snap)
+    base = deepcopy(IndiAllSkyConfigBase._base_config)
+    host = FixtureWorkspace(base)
+    config = create_config_server(host)
+    diag = create_mcp_server(snap, 1, policy_reader=host.policy)
+    assert not names(create_mcp_server(snap, 1))
+    assert not names(diag) and not names(config)
+
+    def save(enabled=True, **areas):
+        with host._session() as session:
+            data = dict(base, MCP=dict(policy.disabled(), ENABLE=enabled, **areas))
+            session.add(_revision(data, "Admin fixture", False))
+            session.commit()
+
+    save(False, CAPTURE="write", PRESENTATION="read")
+    assert not names(diag) and not names(config)
+    save(PRESENTATION="write", ADMIN="write", STORAGE="write", TELEMETRY="write",
+         SHARING="write", TRACKING="write")
+    assert names(diag) == {"query_media_catalog"} and not names(config)
+    with pytest.raises(ToolError):
+        call(diag, "query_image_history")
+    with pytest.raises(ToolError):
+        call(config, "read_settings", names=["IMAGE_SCALE"])
+    save(CAPTURE="read")
+    assert names(diag) == {"query_image_history", "audit_dark_library"}
+    assert names(config) == {"discover_settings", "read_settings"}
+    assert not any(x["writable"] for x in call(config, "discover_settings")["settings"].values())
+    assert call(config, "read_settings", names=["IMAGE_SCALE"])["saved"]["revision"] == 4
+    with pytest.raises(ToolError):
+        call(config, "prepare_change", expected_revision=4, patch={"IMAGE_SCALE": 85})
+    save(CAPTURE="write", PRESENTATION="write")
+    assert len(names(config)) == 5 and len(names(diag)) == 3
+    for key in ("MCP", "MCP__ENABLE", "MCP.CAPTURE", "MCP_REVISION", "ALLSKYMAP__API_KEY"):
+        with pytest.raises(ToolError):
+            call(config, "read_settings", names=[key])
+        with pytest.raises(ToolError):
+            call(config, "prepare_change", expected_revision=5, patch={key: True})
+    p = call(config, "prepare_change", expected_revision=5, patch={"IMAGE_SCALE": 85})
+    args = dict(expected_revision=5, proposal_id=p["proposal_id"])
+    with pytest.raises(ToolError):
+        call(config, "commit_proposal", **args)
+    host.approve(host.review())
+    save(CAPTURE="read")
+    with pytest.raises(ToolError):
+        call(config, "commit_proposal", **args)
+    assert call(config, "read_settings", names=["IMAGE_SCALE"])["saved"]["revision"] == 6
+    host.close()
+
+
+def test_native_policy_projection_and_revocation(tmp_path):
+    from indi_allsky.config import IndiAllSkyConfig, db
+    from indi_allsky.mcp.config_experiment import Revision, User
+
+    snap = tmp_path / "fixture.sqlite"
+    seed(snap)
+    with app.app_context():
+        assert db.engine.url.database == ":memory:"
+        tables = [User.__table__, Revision.__table__]
+        for table in tables:
+            table.create(db.engine)
+        try:
+            data = deepcopy(IndiAllSkyConfigBase._base_config)
+            data.pop("MCP")
+            db.session.add(User(id=1, username="admin", email="admin@example.invalid", password="!"))
+            db.session.add(_revision(data, "Legacy fixture", False))
+            db.session.commit()
+            server = create_mcp_server(snap, 1, policy_reader=lambda: policy.saved_policy(db.session))
+            assert not names(server)
+            cfg = IndiAllSkyConfig()
+            cfg.config["MCP"] = policy.submission(
+                dict(MCP=dict(policy.disabled(), ENABLE=True, PRESENTATION="read"),
+                     MCP_REVISION=cfg.config_id), True, cfg.config_id)
+            cfg.save("admin", "Enable only reviewed media reads")
+            assert names(server) == {"query_media_catalog"}
+            assert call(server, "query_media_catalog", media_type="keogram")["result"]
+            cfg.config["MCP"] = policy.disabled()
+            cfg.save("admin", "Revoke")
+            assert not names(server)
+            with pytest.raises(ToolError):
+                call(server, "query_media_catalog", media_type="keogram")
+        finally:
+            db.session.remove()
+            for table in reversed(tables):
+                table.drop(db.engine)

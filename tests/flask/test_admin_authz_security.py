@@ -210,3 +210,58 @@ def test_media_routes_enforce_media_auth(admin_env):
     r_img = authed.get('/indi-allsky/images/sample.jpg')
     assert r_img.status_code == 200
     assert r_img.headers.get('X-Content-Type-Options') == 'nosniff'
+
+
+def test_mcp_config_tab_and_request_boundary(admin_env):
+    from indi_allsky.mcp_policy import disabled
+
+    app = admin_env['app']
+    client = app.test_client()
+    data = {'MCP': dict(disabled(), ENABLE=True, CAPTURE='read'),
+            'MCP_REVISION': admin_env['config_id']}
+    assert _login(client, 'viewer', 'ViewerPass123!').status_code == 200
+    assert client.post('/indi-allsky/ajax/config', json=data).status_code == 403
+
+    client = app.test_client()
+    assert _login(client, 'admin', 'AdminPass123!').status_code == 200
+    page = client.get('/indi-allsky/config')
+    assert page.status_code == 200
+    assert b'id="nav-mcp-tab"' in page.data and page.data.count(b'data-area="') == 7
+    assert page.data.count(b'<option value="disabled" selected') == 7
+    response = client.post('/indi-allsky/ajax/config', json=dict(data, MCP_REVISION=-1))
+    assert response.status_code == 400 and 'stale MCP' in response.json['form_global'][0]
+
+    app.config['LOGIN_DISABLED'] = True
+    assert b'id="nav-mcp-tab"' not in client.get('/indi-allsky/config').data
+    assert client.post('/indi-allsky/ajax/config', json=data).status_code == 403
+
+
+def test_mcp_admin_save(admin_env):
+    from flask import template_rendered
+    from indi_allsky.mcp_policy import disabled, saved_policy
+
+    app = admin_env['app']
+    client = app.test_client()
+    assert _login(client, 'admin', 'AdminPass123!').status_code == 200
+    data = {}
+
+    def capture(sender, template, context, **kwargs):
+        if 'form_config' in context:
+            data.update(context['form_config'].data)
+
+    with template_rendered.connected_to(capture, app):
+        assert client.get('/indi-allsky/config').status_code == 200
+    policy = dict(disabled(), ENABLE=True, CAPTURE='read', PRESENTATION='write')
+    data.update(MCP=policy, MCP_REVISION=admin_env['config_id'], RELOAD_ON_SAVE=False,
+                ALLSKYMAP__ENABLE=False, VARLIB_FOLDER=str(admin_env['tmp_path']), CONFIG_NOTE='Policy fixture')
+    result = client.post('/indi-allsky/ajax/config', json=data)
+    assert result.status_code == 200, list(result.json)
+    revision = result.json['config_revision']
+    assert revision > admin_env['config_id']
+    db.session.expire_all()
+    assert db.session.get(IndiAllSkyDbConfigTable, revision).data['MCP'] == policy
+    assert saved_policy(db.session) == policy
+    again = client.get('/indi-allsky/config')
+    assert again.status_code == 200
+    assert again.data.count(b'<option value="read" selected') == 1
+    assert again.data.count(b'<option value="write" selected') == 1

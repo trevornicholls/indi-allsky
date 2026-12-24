@@ -25,6 +25,7 @@ from passlib.hash import argon2
 
 from ..version import __version__
 from .. import constants
+from .. import mcp_policy
 from .. import asi676mc
 from .. import asi676mc_calibration
 from ..lens_solver import IndiAllSkyLensSolver
@@ -3528,6 +3529,12 @@ class ConfigView(FormView):
         admin_network_text = '\n'.join(network_list)
         form_data['ADMIN_NETWORKS_FLASK'] = admin_network_text
 
+        if mcp_policy.admin(current_user, app.config['LOGIN_DISABLED']):
+            policy = self.indi_allsky_config.get('MCP')
+            context['mcp_policy'] = policy if mcp_policy.valid(policy) else mcp_policy.disabled()
+            context['mcp_areas'] = mcp_policy.AREAS
+            context['mcp_levels'] = mcp_policy.LEVELS
+
         context['form_config'] = IndiAllskyConfigForm(data=form_data)
 
         return context
@@ -3571,6 +3578,15 @@ class AjaxConfigView(BaseView):
     decorators = [login_required]
 
     def dispatch_request(self):
+        try:
+            policy = mcp_policy.submission(
+                request.json, mcp_policy.admin(current_user, app.config['LOGIN_DISABLED']),
+                self.indi_allsky_config_id)
+        except PermissionError:
+            return jsonify(form_global=['MCP requires an authenticated administrator.']), 403
+        except ValueError:
+            return jsonify(form_global=['Invalid or stale MCP settings. Reopen Config.']), 400
+
         form_config = IndiAllskyConfigForm(data=request.json)
 
 
@@ -4535,6 +4551,9 @@ class AjaxConfigView(BaseView):
         self.indi_allsky_config['YOUTUBE']['TAGS'] = list(tags_set)
 
 
+        if policy is not None:
+            self.indi_allsky_config['MCP'] = policy
+
         # save new config
         if not app.config['LOGIN_DISABLED']:
             username = current_user.username
@@ -4588,6 +4607,8 @@ class AjaxConfigView(BaseView):
                 'success-message' : f'Saved new config.{ping_status_msg}',
             }
 
+        if policy is not None:
+            message['config_revision'] = self._indi_allsky_config_obj.config_id
         return jsonify(message)
 
 

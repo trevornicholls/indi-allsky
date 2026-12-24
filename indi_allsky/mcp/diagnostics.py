@@ -1,8 +1,9 @@
-"""Read fixed projections from an operator-selected local SQLite snapshot."""
+"""Read fixed projections from an a standalone snapshot or an explicitly selected, protected WAL database."""
 
 from contextlib import closing
 from datetime import date, datetime
 import math
+import os
 from pathlib import Path
 import sqlite3
 
@@ -53,21 +54,39 @@ def _date(value, kind):
 
 
 class Diagnostics:
-    def __init__(self, database: Path, camera_id: int):
+    def __init__(self, database: Path, camera_id: int, *, direct=False):
         if not database.is_absolute() or not database.is_file() or database.is_symlink():
             raise ValueError("Expected a local snapshot")
         if type(camera_id) is not int or not 0 < camera_id < 2**63:
             raise ValueError("Invalid camera")
-        # Even mode=ro may create -shm/-wal files on a writable filesystem.
-        # Accept only standalone rollback-journal snapshots (SQLite header 18/19).
-        with database.open("rb") as handle:
-            header = handle.read(20)
-        if not header.startswith(b"SQLite format 3\x00") or header[18:] != b"\x01\x01":
-            raise ValueError("Expected a standalone SQLite snapshot")
+        self.direct = direct
+        self.database = database
+        self._check_storage()
         self.uri = database.resolve(strict=True).as_uri() + "?mode=ro"
         self.camera_id = camera_id
 
+    def _check_storage(self):
+        # Do not use immutable=1 on a changing WAL or create missing sidecars.
+        path = self.database
+        if path.resolve(strict=True) != path:
+            raise ValueError("Expected canonical database path")
+        with path.open("rb") as handle:
+            header = handle.read(20)
+        if not header.startswith(b"SQLite format 3\x00"):
+            raise ValueError("Invalid SQLite header")
+        if not self.direct:
+            if header[18:] != b"\x01\x01":
+                raise ValueError("Expected a standalone SQLite snapshot")
+            return
+        if os.geteuid() == 0 or header[18:] != b"\x02\x02" or os.access(path.parent, os.W_OK):
+            raise ValueError("Restricted WAL reader required")
+        for item in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
+            if (item.is_symlink() or not item.is_file() or not os.access(item, os.R_OK)
+                    or os.access(item, os.W_OK)):
+                raise ValueError("Read-only WAL and sidecars required")
+
     def _connect(self):
+        self._check_storage()
         db = sqlite3.connect(self.uri, uri=True, timeout=0.25)
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
@@ -88,7 +107,7 @@ class Diagnostics:
         try:
             with closing(self._connect()) as db:
                 return db.execute(sql, args).fetchall()
-        except (sqlite3.Error, UnicodeError):
+        except (sqlite3.Error, OSError, ValueError):
             raise ToolError("Diagnostic data unavailable") from None
 
     def history(self, limit):

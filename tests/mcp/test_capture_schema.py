@@ -4,6 +4,7 @@ from copy import deepcopy
 from cryptography.fernet import Fernet
 import pytest
 
+from indi_allsky.mcp_policy import disabled
 from indi_allsky.config import IndiAllSkyConfigBase
 from indi_allsky.mcp.capture_schema import CameraBounds, inventory, MODE_FIELDS
 from indi_allsky.mcp.config_experiment import User, _revision
@@ -32,7 +33,7 @@ def encrypted(monkeypatch):
     key = Fernet.generate_key()
     monkeypatch.setitem(app.config, "PASSWORD_KEY", key.decode())
     base = deepcopy(IndiAllSkyConfigBase._base_config)
-    base.update(ENCRYPT_PASSWORDS=True, IMAGE_STACK_COUNT=1, HIDDEN_FUTURE="opaque")
+    base.update(MCP=dict(disabled(), ENABLE=True, CAPTURE="write"), ENCRYPT_PASSWORDS=True, IMAGE_STACK_COUNT=1, HIDDEN_FUTURE="opaque")
     base["CCD_CONFIG"]["EXPOSURE_CLASSNAME"] = "exposure_qhy5lii_c"
     for mode in ("DAY", "NIGHT", "MOONMODE"):
         base["CCD_CONFIG"][mode].update(GAIN=1.0 if mode == "DAY" else 22.0, BINNING=1)

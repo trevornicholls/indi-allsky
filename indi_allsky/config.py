@@ -24,6 +24,7 @@ from .flask import db
 
 from sqlalchemy.orm.exc import NoResultFound
 
+from . import mcp_policy
 from .version import __config_level__
 from .exceptions import ConfigSaveException
 
@@ -36,6 +37,7 @@ logger = logging.getLogger('indi_allsky')
 class IndiAllSkyConfigBase(object):
 
     _base_config = OrderedDict({
+        "MCP": mcp_policy.disabled(),
         "ENCRYPT_PASSWORDS_comment" : "Do not manually adjust",
         "ENCRYPT_PASSWORDS" : False,
         "CAMERA_INTERFACE" : "indi",

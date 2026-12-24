@@ -9,6 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from indi_allsky.mcp_policy import disabled
 from indi_allsky.config import IndiAllSkyConfigBase
 from indi_allsky.mcp.config_experiment import FixtureWorkspace, Revision, create_config_server
 from indi_allsky.mcp.setting_schema import FIELDS, Rejected
@@ -27,7 +28,7 @@ RESTRICTED = [
 @pytest.fixture
 def config():
     data = deepcopy(IndiAllSkyConfigBase._base_config)
-    data.update(ENCRYPT_PASSWORDS=True, HIDDEN_FUTURE={"unreviewed": CANARY},
+    data.update(MCP=dict(disabled(), ENABLE=True, CAPTURE="write"), ENCRYPT_PASSWORDS=True, HIDDEN_FUTURE={"unreviewed": CANARY},
                 IMAGE_FOLDER="/private/" + CANARY, WEBSOCKET_API_KEY=CANARY)
     data["ALLSKYMAP"].update(API_KEY_E=CANARY, ALLOW_RESEARCH=False)
     return data

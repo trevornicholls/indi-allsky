@@ -1,0 +1,24 @@
+<div class="tab-pane fade" id="nav-mcp" role="tabpanel" aria-labelledby="nav-mcp-tab">
+  <div class="tw:card tw:bg-base-200 tw:border tw:border-base-300">
+    <div class="tw:card-body tw:gap-4">
+      <h2 class="tw:card-title">MCP permissions</h2>
+      <label class="tw:flex tw:items-center tw:gap-3">
+        <input type="checkbox" class="tw:toggle tw:toggle-primary" id="mcp-enable"
+               {% if mcp_policy.ENABLE %}checked{% endif %}>
+        Enable MCP access
+      </label>
+      <p>When off, all areas are denied. Saving permissions does not start a server or connect a client.</p>
+      {% for key, label in mcp_areas.items() %}
+      <div class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
+        <label for="mcp-{{ key }}">{{ label }}</label>
+        <select id="mcp-{{ key }}" data-area="{{ key }}" class="tw:select tw:bg-base-100">
+          {% for value, text in mcp_levels.items() %}
+          <option value="{{ value }}"{% if mcp_policy[key] == value %} selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endfor %}
+      <p>Only reviewed tools and settings are available. Read+Write still requires separate approval for each change or rollback. MCP cannot change these permissions.</p>
+    </div>
+  </div>
+</div>

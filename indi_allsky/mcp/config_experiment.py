@@ -17,6 +17,7 @@ from sqlalchemy.pool import StaticPool
 from ..flask.models import IndiAllSkyDbConfigTable as Revision
 from ..flask.models import IndiAllSkyDbStateTable as State
 from ..flask.models import IndiAllSkyDbUserTable as User
+from ..mcp_policy import permits, saved_policy
 from ..version import __config_level__
 from .setting_schema import (CAPTURE_FIELDS, Rejected, apply_patch, discover,
                              project, require_fields, validate)
@@ -80,10 +81,23 @@ class FixtureWorkspace:
             raise Rejected("Revision conflict")
         return row
 
+    def policy(self):
+        with self._lock, self._session() as session:
+            # The diagnostics host can pass this callback without exposing a
+            # configuration object or any other part of the revision.
+            return saved_policy(session)
+
+    @staticmethod
+    def _authorize(row, *, write=False):
+        # Every reviewed setting in this experiment belongs to Capture.
+        if not permits(row.data.get("MCP"), "CAPTURE", write=write):
+            raise Rejected("Configuration access denied")
+
     def read(self, names):
         require_fields(names, self._bounds)
         with self._lock, self._session() as session:
             saved = self._latest(session)
+            self._authorize(saved)
             loaded = session.get(Revision, int(session.get(State, "CONFIG_ID").value))
 
             def describe(row):
@@ -108,6 +122,7 @@ class FixtureWorkspace:
     def prepare(self, expected_revision, patch, *, undo=None):
         with self._lock, self._session() as session:
             row = self._latest(session, expected_revision)
+            self._authorize(row, write=True)
             if undo is not None:
                 revision, name = undo
                 require_fields([name], self._bounds)
@@ -154,6 +169,7 @@ class FixtureWorkspace:
             # Reserve the SQLite writer before checking the approved revision.
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             row = self._latest(session, expected_revision)
+            self._authorize(row, write=True)
             patch = {k: change["after"] for k, change in proposal["diff"].items()}
             if self._diff(row, patch) != proposal["diff"]:
                 raise Rejected("Review mismatch")
@@ -175,6 +191,22 @@ class _ConfigServer(MCPServer):
         "commit_proposal": {"expected_revision", "proposal_id"},
     }
 
+    def __init__(self, workspace):
+        super().__init__("indi-allsky-fixture-settings")
+        self._workspace = workspace
+
+    def _permitted(self, name):
+        if name not in self.allowed:
+            return False
+        try:
+            return permits(self._workspace.policy(), "CAPTURE",
+                           write=name not in ("discover_settings", "read_settings"))
+        except Exception:
+            return False
+
+    async def list_tools(self):
+        return [tool for tool in await super().list_tools() if self._permitted(tool.name)]
+
     def run(self, *args, **kwargs):
         raise RuntimeError("In-process fixtures only")
 
@@ -182,6 +214,8 @@ class _ConfigServer(MCPServer):
         if name not in self.allowed or type(arguments) is not dict or arguments.keys() != self.allowed[name]:
             raise ToolError("Unsupported configuration request")
         try:
+            if not self._permitted(name):
+                raise Rejected("Configuration access denied")
             return await super().call_tool(name, arguments, context)
         except Exception as exc:
             # Only deliberately public messages, never raw SDK/ORM error text.
@@ -191,12 +225,16 @@ class _ConfigServer(MCPServer):
 
 
 def create_config_server(workspace: FixtureWorkspace):
-    server = _ConfigServer("indi-allsky-fixture-settings")
+    server = _ConfigServer(workspace)
 
     @server.tool()
     def discover_settings() -> dict[str, object]:
         """List approved settings, choices and groups for this build."""
-        return discover(workspace._bounds)
+        result = discover(workspace._bounds)
+        can_write = permits(workspace.policy(), "CAPTURE", write=True)
+        for field in result["settings"].values():
+            field["writable"] = can_write and field.get("writable", True)
+        return result
 
     @server.tool()
     def read_settings(names: list[StrictStr]) -> dict[str, object]:
