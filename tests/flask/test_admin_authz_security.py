@@ -254,7 +254,7 @@ def test_mcp_admin_save(admin_env):
 
     with template_rendered.connected_to(capture, app):
         assert client.get('/indi-allsky/config').status_code == 200
-    policy = dict(disabled(), ENABLE=True, CAPTURE='read', PRESENTATION='write')
+    policy = dict(disabled(), ENABLE=True, CAPTURE="write", PRESENTATION="read", DIRECT_SAVE=True)
     data.update(MCP=policy, MCP_REVISION=admin_env['config_id'], RELOAD_ON_SAVE=False,
                 ALLSKYMAP__ENABLE=False, VARLIB_FOLDER=str(admin_env['tmp_path']), CONFIG_NOTE='Policy fixture')
     import re
@@ -406,3 +406,52 @@ def test_explicit_admin_restore_keeps_revocation(admin_env):
     latest = IndiAllSkyDbConfigTable.query.order_by(IndiAllSkyDbConfigTable.id.desc()).first()
     assert latest.data["IMAGE_SCALE"] == original["IMAGE_SCALE"]
     assert latest.data["MCP"] == disabled()
+
+
+def test_direct_capture_commit(admin_env):
+    from indi_allsky.flask.mcp_commit import _save
+    from indi_allsky.mcp.proposals import CaptureSettings, audit_note
+    from indi_allsky.mcp_policy import disabled
+
+    app = admin_env["app"]
+    app.config.update(LOGIN_DISABLED=False, LOCAL_AUTH_ENABLE=True)
+    camera = admin_env["camera_id"]
+    rev = admin_env["config_id"]
+    row = db.session.get(IndiAllSkyDbConfigTable, rev)
+    data = deepcopy(row.data)
+    data.update(MCP=dict(disabled(), ENABLE=True, CAPTURE="write"), IMAGE_STACK_COUNT=1, IMAGE_SCALE=100)
+    data["CCD_CONFIG"]["EXPOSURE_CLASSNAME"] = "exposure_qhy5lii_c"
+    for mode in ("DAY", "NIGHT", "MOONMODE"):
+        data["CCD_CONFIG"][mode].update(GAIN=1 if mode == "DAY" else 22, BINNING=1)
+    row.data = data
+    db.session.add(IndiAllSkyDbStateTable(key="DB_CAMERA_ID", value=str(camera)))
+    actor = IndiAllSkyDbUserTable(username="system", password="!", email="system@example.org", admin=False)
+    db.session.add(actor)
+    db.session.commit()
+
+    def settings():
+        return CaptureSettings(db.session.connection().connection.driver_connection, camera, write=True)
+
+    proposal = settings().prepare(rev, {"IMAGE_SCALE": 99})
+    assert _save(proposal) == {"error": "ACCESS_DENIED"}
+    data = deepcopy(data)
+    data["MCP"]["DIRECT_SAVE"] = True
+    row.data = data
+    db.session.commit()
+    for bad in (dict(proposal, actor="admin"), dict(proposal, camera_id=camera+1),
+                dict(proposal, diff={"MCP": {"before": 1, "after": 0}}),
+                dict(proposal, diff={"IMAGE_SCALE": {"before": 50, "after": 99}}),
+                dict(proposal, diff={"IMAGE_SCALE": {"before": 100, "after": -1}})):
+        assert _save(bad) == {"error": "VALIDATION_FAILED"}
+    app.config["LOGIN_DISABLED"] = True
+    assert _save(proposal) == {"error": "ACCESS_DENIED"}
+    app.config["LOGIN_DISABLED"] = False
+    result = _save(proposal)
+    assert result == dict(saved_revision=rev+1, runtime_applied=False, reload_required=True)
+    saved = db.session.get(IndiAllSkyDbConfigTable, rev+1)
+    assert saved.data == dict(data, IMAGE_SCALE=99)
+    assert saved.user_id == actor.id and saved.note == audit_note(proposal) + " client=allsky-mcp"
+    assert _save(proposal) == {"error": "REVISION_CONFLICT"}
+    undo = settings().prepare(rev+1, {"IMAGE_SCALE": None}, undo=rev+1)
+    assert _save(undo) == dict(saved_revision=rev+2, runtime_applied=False, reload_required=False)
+    assert db.session.get(IndiAllSkyDbConfigTable, rev+2).data == data

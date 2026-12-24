@@ -1,4 +1,4 @@
-"""Application-backed stdio tools. No Flask session, writer or approval authority."""
+"""Policy-backed tools. No Flask session, database writer or approval authority."""
 from contextlib import closing, contextmanager
 import sqlite3
 
@@ -40,7 +40,7 @@ class SettingsReader(Diagnostics):
             return policy_row(conn)[1]
 
 
-def create_application_server(database, camera_id, *, live=False):
+def create_application_server(database, camera_id, *, live=False, commit=None):
     dataset = "live" if live else "isolated_copy"
     reader = SettingsReader(database, camera_id, direct=True)
     server = create_mcp_server(database, camera_id, policy_reader=reader.policy, direct=True, live=live)
@@ -67,16 +67,30 @@ def create_application_server(database, camera_id, *, live=False):
 
     @server.tool()
     def prepare_change(expected_revision: StrictInt, patch: dict[str, object]) -> dict[str, object]:
-        """Return the exact proposal JSON for an admin to review in Config > MCP. Saves nothing."""
+        """Prepare the exact change to discuss with the user. Saves nothing."""
         with reader.transaction() as conn:
             return CaptureSettings(conn, camera_id, write=True).prepare(expected_revision, patch)
 
     @server.tool()
     def prepare_rollback(expected_revision: StrictInt, change_revision: StrictInt,
                          name: StrictStr) -> dict[str, object]:
-        """Propose undoing one recorded change. Requires fresh WebUI review and approval."""
+        """Propose undoing one recorded change. Saves nothing."""
         with reader.transaction() as conn:
             return CaptureSettings(conn, camera_id, write=True).prepare(
                 expected_revision, {name: None}, undo=change_revision)
+
+    if commit is not None:
+        server.allowed["commit_proposal"] = {"proposal"}
+        server.areas["commit_proposal"] = "CAPTURE"
+        server.requires_write.add("commit_proposal")
+
+        @server.tool()
+        def commit_proposal(proposal: dict[str, object]) -> dict[str, object]:
+            """Save only after discussing the exact values with the user. Never reloads.
+            Pass the complete prepare_change or prepare_rollback result unchanged.
+            Client confirmation is not independent approval. Check the saved revision
+            before retrying if the outcome is uncertain.
+            """
+            return commit(proposal)
 
     return server

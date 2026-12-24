@@ -4,7 +4,7 @@ import re
 
 
 # Canonical native audit format. LIKE is case insensitive on SQLite.
-AUDIT_NOTE = re.compile(r"MCP1 ([1-9][0-9]*) (0|[1-9][0-9]*) ([0-9a-f]{64})")
+AUDIT_NOTE = re.compile(r"MCP1 ([1-9][0-9]*) (0|[1-9][0-9]*) ([0-9a-f]{64})(?: client=allsky-mcp)?")
 
 
 def reserved_note(note):
@@ -28,7 +28,8 @@ def disabled():
 
 
 def valid(policy):
-    return (type(policy) is dict and policy.keys() == disabled().keys()
+    return (type(policy) is dict and policy.keys() - {"DIRECT_SAVE"} == disabled().keys()
+            and type(policy.get("DIRECT_SAVE", False)) is bool
             and type(policy["ENABLE"]) is bool
             and all(type(policy[a]) is str and policy[a] in LEVELS for a in AREAS))
 
@@ -37,6 +38,11 @@ def permits(policy, area, *, write=False):
     if not valid(policy) or not policy["ENABLE"] or area not in AREAS:
         return False
     return policy[area] == "write" or (not write and policy[area] == "read")
+
+
+def direct(policy):
+    # Missing on all older installations, including the original write trial.
+    return permits(policy, "CAPTURE", write=True) and policy.get("DIRECT_SAVE") is True
 
 
 def saved_policy(session):

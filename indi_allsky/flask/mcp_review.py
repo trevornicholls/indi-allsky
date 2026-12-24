@@ -7,7 +7,7 @@ from .misc import check_rate_limit
 from flask_login import current_user, login_fresh
 
 from ..config import IndiAllSkyConfig, app as config_app
-from ..mcp_policy import admin
+from ..mcp_policy import admin, direct, saved_policy
 from ..mcp.proposals import CaptureSettings, audit_note, canonical, digest
 from ..mcp.setting_schema import Rejected, apply_patch
 from . import db
@@ -16,6 +16,20 @@ from .models import IndiAllSkyDbConfigTable as Revision, IndiAllSkyDbUserTable a
 
 class GuardedConfig(IndiAllSkyConfig):
     """Stop before the native revision insert if anything else would change."""
+
+    def store(self, proposal, actor, *, client=False):
+        """Caller holds the write lock and has verified the exact proposal."""
+        if self.config_id != proposal["expected_revision"]:
+            raise Rejected("Revision conflict")
+        patch = {k: item["after"] for k, item in proposal["diff"].items()}
+        row = db.session.get(Revision, self.config_id, populate_existing=True)
+        self.expected = apply_patch(row.data, patch)
+        self.encrypted = row.encrypted
+        self.config = apply_patch(self.config, patch)
+        note = audit_note(proposal)
+        if client:
+            note += " client=allsky-mcp"
+        self.save(actor, note)
 
     def _setConfigEntry(self, config, user_entry, note, encrypted):
         # Compare encrypted fields
@@ -70,10 +84,11 @@ def review():
             raise Rejected
         if approving and actor.password != verified_hash:
             raise Rejected
+        if direct(saved_policy(db.session)):
+            raise Rejected
         settings = CaptureSettings(connection.connection.driver_connection,
                                    proposal["camera_id"], write=True)
         proposal = settings.verify(proposal)
-        patch = {key: item["after"] for key, item in proposal["diff"].items()}
         fingerprint = digest(proposal)
         if not approving:
             session["mcp_review"] = [actor_id, fingerprint, time.time() + 300]
@@ -81,18 +96,9 @@ def review():
         if not pending or pending[:2] != [actor_id, fingerprint] or time.time() >= pending[2]:
             raise Rejected
 
-        # Compare before the native insert. Loading encrypted values can mutate
-        # nested in-memory dictionaries, so copy the stored representation first.
-        row = db.session.get(Revision, settings.revision, populate_existing=True)
-        expected = apply_patch(row.data, patch)
         cfg = GuardedConfig()
-        if cfg.config_id != settings.revision:
-            raise Rejected
-        cfg.expected = expected
-        cfg.encrypted = row.encrypted
-        cfg.config = apply_patch(cfg.config, patch)
-        cfg.save(actor.username, audit_note(proposal))
-        return jsonify(saved_revision=cfg.config_id, changed=sorted(patch), runtime_applied=False)
+        cfg.store(proposal, actor.username)
+        return jsonify(saved_revision=cfg.config_id, changed=sorted(proposal["diff"]), runtime_applied=False)
     except Exception:
         if cfg is not None and getattr(cfg, "_commit_attempted", False):
             # Rollback cannot undo a successful COMMIT. Never suggest retry.

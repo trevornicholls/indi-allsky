@@ -937,6 +937,7 @@ $('#form_config').on('submit', function() {
     {% if mcp_policy is defined %}
     json_data.MCP_REVISION = mcpRevision;
     json_data.MCP = {ENABLE: document.getElementById('mcp-enable').checked};
+    if (document.getElementById('mcp-direct').checked) json_data.MCP.DIRECT_SAVE = true;
     document.querySelectorAll('#nav-mcp select[data-area]').forEach(select => {
         json_data.MCP[select.dataset.area] = select.value;
     });

@@ -12,7 +12,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..mcp_policy import permits
+from ..mcp_policy import direct, permits
 from .diagnostics import CameraChanged, Diagnostics, Reconnect
 
 Limit = Annotated[int, Field(strict=True, ge=1, le=100)]
@@ -44,6 +44,8 @@ class DiagnosticServer(MCPServer):
             return None
 
     def _permitted(self, name, policy):
+        if name == "commit_proposal" and not direct(policy):
+            return False
         return name in self.allowed and permits(policy, self.areas[name], write=name in self.requires_write)
 
     async def list_tools(self):
@@ -74,7 +76,8 @@ class DiagnosticServer(MCPServer):
                     break
                 error = error.__cause__
             raise ToolError(code) from None
-        if not self._permitted(name, self._policy()):
+        # A later revocation must not misreport an already committed transaction.
+        if name != "commit_proposal" and not self._permitted(name, self._policy()):
             raise ToolError("ACCESS_DENIED")
         return result
 
@@ -132,6 +135,14 @@ def create_mcp_server(database: Path, camera_id: int, *, policy_reader=None, dir
     return server
 
 
+def _application_guard(event, args):
+    if event == "socket.connect":
+        from .commit_client import SOCKET
+        if args[0].family == socket.AF_UNIX and args[1] == SOCKET:
+            return
+    _offline(event, args)
+
+
 def _offline(event, args):
     # Local event loops use socketpair. Never open an IP socket or connect out.
     if event in ("socket.bind", "socket.connect", "socket.getaddrinfo") or (
@@ -150,11 +161,13 @@ def main(*, policy_reader=None):
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error("Use an unprivileged diagnostic account")
-    sys.addaudithook(_offline)
+    sys.addaudithook(_application_guard if args.application and args.live_data else _offline)
     try:
         if args.application:
             from .integrated import create_application_server
-            server = create_application_server(args.database, args.camera_id, live=args.live_data)
+            from .commit_client import commit
+            server = create_application_server(args.database, args.camera_id, live=args.live_data,
+                                               commit=commit if args.live_data else None)
         else:
             server = create_mcp_server(args.database, args.camera_id, policy_reader=policy_reader)
     except (OSError, ValueError):

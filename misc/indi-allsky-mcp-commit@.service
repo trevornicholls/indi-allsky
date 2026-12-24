@@ -1,0 +1,21 @@
+[Unit]
+Description=One authenticated local INDI-AllSky configuration save
+
+[Service]
+User=indi-allsky
+Group=indi-allsky
+Environment=INDI_ALLSKY_FLASK_CONFIG=/etc/indi-allsky/flask.json
+ExecStart=/var/lib/indi-allsky/venv/bin/python3 -IB -m indi_allsky.flask.mcp_commit
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+RuntimeMaxSec=25
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/indi-allsky
+RestrictAddressFamilies=AF_UNIX

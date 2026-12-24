@@ -18,8 +18,16 @@
         </select>
       </div>
       {% endfor %}
-      <p>Only reviewed tools and settings are available. Read+Write still requires separate approval for each change or rollback. MCP cannot change these permissions.</p>
-      <hr>
+      <label class="tw:flex tw:items-center tw:gap-3">
+        <input type="checkbox" class="tw:toggle tw:toggle-primary" id="mcp-direct"
+               {% if mcp_policy.get('DIRECT_SAVE') %}checked{% endif %}>
+        Allow direct saves in Capture Read+Write
+      </label>
+      <p>Direct saves let the connected client save reviewed settings without a second approval.
+        Leave this off for independent administrator review. Neither mode reloads the camera.
+        Save permissions and reopen Config before using a new mode.</p>
+      {% if not mcp_policy.get('DIRECT_SAVE') %}
+      <details><summary>Advanced · Independent WebUI approval</summary>
       <h3 class="tw:font-bold">Review a Capture proposal</h3>
       <p>Save any pending Config edits first. Paste the proposal JSON here. Approval creates a saved revision only. The running camera is not reloaded.</p>
       <label for="mcp-proposal">Proposal or selective rollback</label>
@@ -75,6 +83,8 @@
           approve.onclick = () => { if (reviewed) submit('approve', reviewed); };
         })();
       </script>
+      </details>
+      {% endif %}
     </div>
   </div>
 </div>

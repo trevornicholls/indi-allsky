@@ -34,6 +34,10 @@ def test_admin_render_and_submission():
         assert html.count("<select ") == 7 and html.count('value="disabled" selected') == 7
         assert "/ajax/mcp-review" in html
         assert "checked" not in html
+        direct = dict(defaults, ENABLE=True, CAPTURE="write", DIRECT_SAVE=True)
+        assert policy.direct(direct) and not policy.direct(dict(direct, DIRECT_SAVE="yes"))
+        panel = template.render(mcp_policy=direct, mcp_areas=policy.AREAS, mcp_levels=policy.LEVELS)
+        assert "mcp-direct" in panel and "mcp-password" not in panel
         app.jinja_env.get_template("config.html")
     assert policy.submission({}, False, 1) is None
     data = dict(MCP=dict(defaults, ENABLE=True, CAPTURE="read"), MCP_REVISION=1)
@@ -169,7 +173,8 @@ def test_restricted_application_session(tmp_path):
         for item in tmp_path.iterdir():
             item.chmod(0o400)
         tmp_path.chmod(0o500)
-        server = create_application_server(path, 1)
+        calls = []
+        server = create_application_server(path, 1, commit=lambda p: calls.append(p) or {"ok": True})
         assert not names(server)
         save(2, ENABLE=True, CAPTURE="write")
         assert len(call(server, "discover_settings")["settings"]) == 26
@@ -192,7 +197,15 @@ def test_restricted_application_session(tmp_path):
             call(server, "audit_dark_library")
         writer.execute("update state set value='1' where key='DB_CAMERA_ID'")
         writer.commit()
-        save(4, CAPTURE="write")
+        save(4, ENABLE=True, CAPTURE="write", DIRECT_SAVE=True)
+        assert "commit_proposal" in names(server)
+        assert call(server, "commit_proposal", proposal={"test": 1}) == {"ok": True}
+        save(5, ENABLE=True, CAPTURE="write")
+        assert "commit_proposal" not in names(server)
+        with pytest.raises(ToolError, match="ACCESS_DENIED"):
+            call(server, "commit_proposal", proposal={"test": 2})
+        assert calls == [{"test": 1}]
+        save(6, CAPTURE="write")
         assert not names(server)
         with pytest.raises(ToolError):
             call(server, "read_settings", names=["IMAGE_SCALE"])
@@ -204,7 +217,7 @@ def test_restricted_application_session(tmp_path):
         for i in range(8):
             (tmp_path / f"reserve-{i}").touch()
         writer = sqlite3.connect(path)
-        save(5, ENABLE=True, PRESENTATION="read")
+        save(7, ENABLE=True, PRESENTATION="read")
         for item in tmp_path.iterdir():
             item.chmod(0o400)
         tmp_path.chmod(0o500)
@@ -214,3 +227,16 @@ def test_restricted_application_session(tmp_path):
     finally:
         tmp_path.chmod(0o700)
         writer.close()
+
+
+def test_commit_rejects_other_peer(monkeypatch):
+    import json
+    import socket
+    from indi_allsky.flask import mcp_commit
+
+    monkeypatch.setattr(mcp_commit.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=-1))
+    monkeypatch.setattr(mcp_commit, "_save", lambda _: pytest.fail("unauthenticated commit"))
+    client, peer = socket.socketpair()
+    with client, peer:
+        mcp_commit.handle(peer)
+        assert json.loads(client.recv(512)) == {"error": "ACCESS_DENIED"}

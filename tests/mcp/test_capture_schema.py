@@ -322,3 +322,30 @@ def test_exact_audit_notes():
     for note in (valid.lower(), valid + " ", "Mcp1 note", " MCP1 note", "MCP1 0 0 " + "a" * 64):
         assert reserved_note(note)
         assert not AUDIT_NOTE.fullmatch(note)
+
+
+def test_direct_encrypted_save_and_uncertain_response(encrypted, monkeypatch):
+    from indi_allsky.flask.mcp_commit import _save
+    from indi_allsky.flask.mcp_review import GuardedConfig as Native
+    from indi_allsky.mcp.proposals import CaptureSettings
+
+    monkeypatch.setitem(app.config, "LOGIN_DISABLED", False)
+    monkeypatch.setitem(app.config, "LOCAL_AUTH_ENABLE", True)
+    with app.app_context():
+        row = db.session.get(Revision, 1)
+        row.data = dict(row.data, MCP=dict(row.data["MCP"], DIRECT_SAVE=True))
+        db.session.commit()
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        proposal = view.prepare(1, {"IMAGE_SCALE": 81})
+        store = Native.store
+
+        def lost_reply(self, *args, **kwargs):
+            store(self, *args, **kwargs)
+            raise RuntimeError("after commit")
+
+        monkeypatch.setattr(Native, "store", lost_reply)
+        assert _save(proposal) == {"error": "CHECK_SAVED_REVISION"}
+        assert _save(proposal) == {"error": "REVISION_CONFLICT"}
+        saved = db.session.get(Revision, 2)
+        assert saved.encrypted and saved.data == dict(row.data, IMAGE_SCALE=81)
+        assert saved.data["ALLSKYMAP"]["API_KEY_E"] == encrypted

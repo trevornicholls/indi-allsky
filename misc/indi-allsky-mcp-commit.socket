@@ -1,0 +1,11 @@
+[Unit]
+Description=Local MCP configuration commit socket
+
+[Socket]
+ListenStream=/run/indi-allsky-mcp-commit.sock
+SocketUser=root
+SocketGroup=allsky-mcp
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
