@@ -31,13 +31,13 @@ def test_admin_render_and_submission():
     with app.test_request_context():
         template = app.jinja_env.get_template("config/mcp.html")
         html = template.render(mcp_policy=defaults, mcp_areas=policy.AREAS, mcp_levels=policy.LEVELS)
-        assert html.count("<select ") == 7 and html.count('value="disabled" selected') == 7
-        assert "/ajax/mcp-review" in html
-        assert "checked" not in html
+        assert html.count('role="radiogroup"') == 7 and html.count('value="disabled" checked') == 7
+        assert "/ajax/mcp-review" not in html
+        assert 'id="mcp-enable" checked' not in html
         direct = dict(defaults, ENABLE=True, CAPTURE="write", DIRECT_SAVE=True)
         assert policy.direct(direct) and not policy.direct(dict(direct, DIRECT_SAVE="yes"))
         panel = template.render(mcp_policy=direct, mcp_areas=policy.AREAS, mcp_levels=policy.LEVELS)
-        assert "mcp-direct" in panel and "mcp-password" not in panel
+        assert "mcp-direct" not in panel and "mcp-password" not in panel
         app.jinja_env.get_template("config.html")
     assert policy.submission({}, False, 1) is None
     data = dict(MCP=dict(defaults, ENABLE=True, CAPTURE="read"), MCP_REVISION=1)
@@ -179,7 +179,11 @@ def test_restricted_application_session(tmp_path):
         save(2, ENABLE=True, CAPTURE="write")
         assert len(call(server, "discover_settings")["settings"]) == 26
         args = dict(expected_revision=2, patch={"IMAGE_SCALE": 80})
-        assert set(call(server, "prepare_change", **args)["diff"]) == {"IMAGE_SCALE"}
+        preview = call(server, "prepare_change", **args)
+        assert set(preview["diff"]) == {"IMAGE_SCALE"}
+        assert preview["advice"]["other_pending"] is False
+        assert not preview["advice"]["pending_settings"]
+        assert "SECRET_FIXTURE" not in str(preview)
         assert "commit_proposal" not in names(server)
         with pytest.raises(ToolError):
             call(server, "read_settings", names=["HIDDEN"])
@@ -187,6 +191,13 @@ def test_restricted_application_session(tmp_path):
             call(server, "prepare_change", expected_revision=1, patch=args["patch"])
         assert call(server, "audit_dark_library")["dataset"] == "isolated_copy"
         save(3, ENABLE=True, CAPTURE="read")
+        assert "explain_setting" in names(server)
+        info = call(server, "explain_setting", name="CCD_CONFIG__DAY__GAIN")
+        assert info["reference_only"] and info["schema"]["writable"] is False
+        assert "SECRET_FIXTURE" not in str(info)
+        for key in ("HIDDEN", "MCP", "../../config.py", "IMAGE_SCALE" * 100):
+            with pytest.raises(ToolError, match="FIELD_DENIED"):
+                call(server, "explain_setting", name=key)
         assert "prepare_change" not in names(server)
         with pytest.raises(ToolError):
             call(server, "prepare_change", expected_revision=3, patch=args["patch"])
@@ -206,6 +217,8 @@ def test_restricted_application_session(tmp_path):
             call(server, "commit_proposal", proposal={"test": 2})
         assert calls == [{"test": 1}]
         save(6, CAPTURE="write")
+        with pytest.raises(ToolError, match="ACCESS_DENIED"):
+            call(server, "explain_setting", name="IMAGE_SCALE")
         assert not names(server)
         with pytest.raises(ToolError):
             call(server, "read_settings", names=["IMAGE_SCALE"])
@@ -240,3 +253,39 @@ def test_commit_rejects_other_peer(monkeypatch):
     with client, peer:
         mcp_commit.handle(peer)
         assert json.loads(client.recv(512)) == {"error": "ACCESS_DENIED"}
+
+
+def test_grants_require_explicit_direct_mode():
+    old = dict(policy.disabled(), ENABLE=True, CAPTURE="write")
+
+    def submit(current, **change):
+        return policy.submission(dict(MCP=dict(current, **change), MCP_REVISION=1), True, 1, current)
+
+    assert not policy.direct(submit(old, PRESENTATION="read"))
+    assert not policy.direct(submit(submit(old, ENABLE=False), ENABLE=True))
+    granted = submit(old, DIRECT_SAVE=True)
+    assert policy.direct(submit(granted, PRESENTATION="read"))
+    assert policy.direct(submit(submit(granted, ENABLE=False), ENABLE=True))
+    assert not policy.direct(submit(granted, CAPTURE="read", DIRECT_SAVE=False))
+    for change in (dict(CAPTURE="write"), dict(PRESENTATION="write"), dict(ADMIN="read"),
+                   dict(DIRECT_SAVE=True), dict(STORAGE="write")):
+        with pytest.raises(ValueError):
+            submit(policy.disabled(), **change)
+
+
+def test_local_advice_reply():
+    import json
+    import socket
+    from indi_allsky.mcp.advice import MESSAGES
+    from indi_allsky.mcp.commit_client import exchange
+    from indi_allsky.mcp.setting_schema import CAPTURE_FIELDS
+
+    reply = dict(saved_revision=4, runtime_applied=False, reload_required=True,
+                 loaded_revision_marker=1, comparison="compared", pending_settings=list(CAPTURE_FIELDS),
+                 other_pending=True, advice_changed=True,
+                 warnings=[dict(code=k, message=v) for k, v in MESSAGES.items()])
+    client, peer = socket.socketpair()
+    with client, peer:
+        peer.sendall(json.dumps(dict(reply, extra="hidden")).encode())
+        peer.shutdown(socket.SHUT_WR)
+        assert exchange(client, {}) == reply

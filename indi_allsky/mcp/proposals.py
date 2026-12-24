@@ -5,6 +5,7 @@ import json
 from ..mcp_policy import AUDIT_NOTE, permits
 from ..exposure.qhy5lii_c import limits
 from .capture_schema import CameraBounds
+from .advice import effects
 from .setting_schema import (CAPTURE_FIELDS, Rejected, apply_patch, discover,
                              project, require_fields, validate)
 
@@ -34,23 +35,29 @@ def _state(conn, key):
     return int(conn.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()[0])
 
 
-def _projection(conn, revision):
+def _flat(conn, revision):
     row = conn.execute("SELECT " + _COLUMNS + " FROM config WHERE id=?", (revision,)).fetchone()
     if not row:
         raise Rejected("Configuration revision unavailable")
+    return {k: json.loads(v or "null") for k, v in zip(_KEYS, row)}
+
+
+def _projection(conn, revision):
     result = {}
-    for key, value in zip(_KEYS, row):
+    for key, value in _flat(conn, revision).items():
         target = result
         *parents, leaf = key.split("__")
         for parent in parents:
             target = target.setdefault(parent, {})
-        target[leaf] = json.loads(value or "null")
+        target[leaf] = value
     return result
 
 
 def audit_note(proposal):
+    # Preserve the historical digest over the exact change alone.
+    change = {k: v for k, v in proposal.items() if k != "advice"}
     return "MCP1 {} {} {}".format(proposal["expected_revision"],
-                                  proposal["rollback_of"] or 0, digest(proposal))
+                                  proposal["rollback_of"] or 0, digest(change))
 
 
 class CaptureSettings:
@@ -143,7 +150,8 @@ class CaptureSettings:
                 for key in sorted(patch) if self.values[key] != clean[key]}
         if not diff:
             raise Rejected("No change")
-        return self._proposal(self.revision, diff, undo)
+        return dict(self._proposal(self.revision, diff, undo),
+                    advice=effects(self.conn, self.revision, self.values, diff, _flat))
 
     def verify(self, proposal):
         patch = {key: item["after"] for key, item in proposal["diff"].items()}
@@ -155,6 +163,9 @@ class CaptureSettings:
                 supplied = proposal["diff"][key][side]
                 if type(value) is float and type(supplied) is int and supplied == value:
                     proposal["diff"][key][side] = value
-        if canonical(calculated) != canonical(proposal):
+        # Recompute advisory information under the application lock. It may
+        # change after a reload and never participates in the audit fingerprint.
+        supplied = dict(proposal, advice=calculated["advice"])
+        if canonical(calculated) != canonical(supplied):
             raise Rejected("Diff mismatch")
         return calculated

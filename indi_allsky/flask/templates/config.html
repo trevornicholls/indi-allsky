@@ -932,11 +932,7 @@ $('#form_config').on('submit', function() {
     var json_data = {CONFIG_REVISION: mcpRevision};
     {% if mcp_policy is defined %}
     json_data.MCP_REVISION = mcpRevision;
-    json_data.MCP = {ENABLE: document.getElementById('mcp-enable').checked};
-    if (document.getElementById('mcp-direct').checked) json_data.MCP.DIRECT_SAVE = true;
-    document.querySelectorAll('#nav-mcp select[data-area]').forEach(select => {
-        json_data.MCP[select.dataset.area] = select.value;
-    });
+    json_data.MCP = aiPermissions.read();
     {% endif %}
     field_names.forEach(item => {
         json_data[item] = fields[item].input.val();
@@ -971,6 +967,7 @@ $('#form_config').on('submit', function() {
 
             mcpRevision = rdata.config_revision;
             {% if mcp_policy is defined %}
+            aiPermissions.saved(json_data.MCP);
             $('#mcp-status').text(json_data.MCP.ENABLE ? 'Enabled' : 'Disabled')
                 .toggleClass('tw:badge-success', json_data.MCP.ENABLE)
                 .toggleClass('tw:badge-neutral', !json_data.MCP.ENABLE);

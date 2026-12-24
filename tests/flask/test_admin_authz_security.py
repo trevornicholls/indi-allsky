@@ -233,7 +233,7 @@ def test_mcp_admin_section_and_request_boundary(admin_env):
     assert b'<details id="nav-mcp"' in section and b' open' not in section.split(b'<summary', 1)[0]
     assert b'>Disabled</span>' in section.split(b'</summary>', 1)[0]
     assert section.count(b'data-area="') == 7 and page.data.count(b'id="mcp-enable"') == 1
-    assert page.data.count(b'<option value="disabled" selected') == 7
+    assert page.data.count(b'value="disabled" checked') == 7
     response = client.post('/indi-allsky/ajax/config', json=dict(data, MCP_REVISION=-1))
     assert response.status_code == 400 and 'stale MCP' in response.json['form_global'][0]
 
@@ -279,8 +279,8 @@ def test_mcp_admin_save(admin_env):
     again = client.get('/indi-allsky/config')
     assert again.status_code == 200
     assert b'>Enabled</span>' in again.data.split(b'id="mcp-status"', 1)[1].split(b'</summary>', 1)[0]
-    assert again.data.count(b'<option value="read" selected') == 1
-    assert again.data.count(b'<option value="write" selected') == 1
+    assert again.data.count(b'value="read" checked') == 1
+    assert again.data.count(b'value="write" checked') == 1
 
 
     headers = {"X-CSRFToken": token}
@@ -453,11 +453,18 @@ def test_direct_capture_commit(admin_env):
     assert _save(proposal) == {"error": "ACCESS_DENIED"}
     app.config["LOGIN_DISABLED"] = False
     result = _save(proposal)
-    assert result == dict(saved_revision=rev+1, runtime_applied=False, reload_required=True)
+    assert result == dict(saved_revision=rev+1, runtime_applied=False, advice_changed=False, **proposal["advice"])
+    assert result["reload_required"] and result["loaded_revision_marker"] == rev
+    assert [w["code"] for w in result["warnings"]] == ["NOT_LOADED", "IMAGE_GEOMETRY"]
     saved = db.session.get(IndiAllSkyDbConfigTable, rev+1)
     assert saved.data == dict(data, IMAGE_SCALE=99)
     assert saved.user_id == actor.id and saved.note == audit_note(proposal) + " client=allsky-mcp"
     assert _save(proposal) == {"error": "REVISION_CONFLICT"}
     undo = settings().prepare(rev+1, {"IMAGE_SCALE": None}, undo=rev+1)
-    assert _save(undo) == dict(saved_revision=rev+2, runtime_applied=False, reload_required=False)
+    assert not undo["advice"]["reload_required"]
+    assert not undo["advice"]["other_pending"]
+    assert "NOT_LOADED" not in {w["code"] for w in undo["advice"]["warnings"]}
+    stale_preview = dict(undo, advice={"warnings": []})
+    assert _save(stale_preview) == dict(saved_revision=rev+2, runtime_applied=False,
+                                        advice_changed=True, **undo["advice"])
     assert db.session.get(IndiAllSkyDbConfigTable, rev+2).data == data

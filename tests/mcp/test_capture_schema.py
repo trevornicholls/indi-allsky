@@ -349,3 +349,73 @@ def test_direct_encrypted_save_and_uncertain_response(encrypted, monkeypatch):
         saved = db.session.get(Revision, 2)
         assert saved.encrypted and saved.data == dict(row.data, IMAGE_SCALE=81)
         assert saved.data["ALLSKYMAP"]["API_KEY_E"] == encrypted
+
+
+def test_capture_advice(encrypted):
+    from indi_allsky.mcp.proposals import CaptureSettings
+    with app.app_context():
+        def preview(patch):
+            view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+            return view.prepare(view.revision, patch)["advice"]
+
+        def codes(patch):
+            return {w["code"] for w in preview(patch)["warnings"]}
+
+        data = deepcopy(db.session.get(Revision, 1).data)
+        data["YOUTUBE"]["TAGS"] = ["a", "b"]
+        db.session.get(Revision, 1).data = deepcopy(data)
+        db.session.commit()
+        for name in ("IMAGE_FLIP_H", "IMAGE_FLIP_V"):
+            assert codes({name: not data[name]}) == {"NOT_LOADED", "IMAGE_GEOMETRY"}
+        for patch in ({"CCD_CONFIG__NIGHT__GAIN": 21}, {"CCD_EXPOSURE_MAX": 14}):
+            assert codes(patch) == {"NOT_LOADED", "JSQM_SCALE"}
+        assert codes({DAY: 3}) == {"NOT_LOADED"}
+        assert codes({"CCD_CONFIG__MOONMODE__GAIN": 19}) == {"NOT_LOADED"}
+        assert db.session.query(Revision).count() == 1
+        data["YOUTUBE"]["TAGS"].reverse()
+        data["MCP"]["DIRECT_SAVE"] = True
+        db.session.add(_revision(dict(reversed(list(data.items()))), "Policy", True))
+        db.session.commit()
+        assert codes({DAY: 3}) == {"NOT_LOADED"}
+        data["IMAGE_SCALE"] = 89
+        db.session.add(_revision(deepcopy(data), "Reviewed", True))
+        db.session.commit()
+        check = preview({DAY: 3})
+        assert check["pending_settings"] == ["IMAGE_SCALE"] and check["other_pending"] is False
+        assert codes({DAY: 3}) == {"NOT_LOADED", "OTHERS_PENDING"}
+        data["HIDDEN_FUTURE"] = "private fixture"
+        db.session.add(_revision(data, "Opaque", True))
+        db.session.commit()
+        check = preview({"IMAGE_SCALE": 80})
+        assert check["pending_settings"] == [] and check["other_pending"] is True
+        assert "private" not in str(check) and "HIDDEN" not in str(check) and encrypted not in str(check)
+        assert "OTHERS_PENDING" in codes({"IMAGE_SCALE": 80})
+        db.session.query(State).filter_by(key="CONFIG_ID").update({"value": "999"})
+        db.session.commit()
+        unknown = preview({DAY: 3})
+        assert unknown["comparison"] == "cannot compare"
+        assert unknown["other_pending"] is unknown["reload_required"] is None
+
+
+def test_wiki_bundle(encrypted, monkeypatch):
+    import hashlib
+    import json
+    from pathlib import Path
+    from indi_allsky.mcp import reference
+    from indi_allsky.mcp.proposals import CaptureSettings
+    wiki = Path(__file__).parents[2] / "docs/wiki" / reference.PAGE
+    assert hashlib.sha256(wiki.read_bytes()).hexdigest() == reference.SHA256
+    rows = {parts[1].strip(): parts[3].strip() for line in wiki.read_text().splitlines()
+            if len(parts := line.split("|")) >= 5}
+    with app.app_context():
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1)
+        for key in CAPTURE_FIELDS:
+            result = reference.explain(key, view)
+            label = key.replace("CCD_CONFIG__", "> ").replace("__", " > ")
+            assert result["entry"] == rows.get(label)
+            assert result["entry"] or result["local_note"]
+            assert result["reference_only"] and set(result["related"]) <= CAPTURE_FIELDS.keys()
+            assert len(json.dumps(result).encode()) < 2048
+        monkeypatch.setattr(reference, "__version__", "different")
+        info = reference.explain("IMAGE_SCALE", view)
+        assert info["page"] is info["entry"] is info["local_note"] is None

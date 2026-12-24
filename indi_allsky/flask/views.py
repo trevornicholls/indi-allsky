@@ -3589,7 +3589,7 @@ class AjaxConfigView(BaseView):
         try:
             policy = mcp_policy.submission(
                 request.json, mcp_policy.admin(current_user, app.config['LOGIN_DISABLED']),
-                self.indi_allsky_config_id)
+                self.indi_allsky_config_id, self.indi_allsky_config.get('MCP'))
         except PermissionError:
             return jsonify(form_global=['MCP requires an authenticated administrator.']), 403
         except ValueError:

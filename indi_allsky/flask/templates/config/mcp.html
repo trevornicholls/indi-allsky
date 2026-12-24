@@ -1,93 +1,182 @@
+<style>
+.ai-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem 1rem;flex-wrap:wrap}
+.ai-head-right{display:flex;align-items:center;gap:.75rem}
+.ai-body{display:flex;flex-direction:column;gap:1.75rem;padding:.75rem .5rem .75rem;font-size:.875rem}
+.ai-muted{color:color-mix(in oklab,var(--color-base-content) 70%,transparent);font-size:.8125rem;line-height:1.5}
+.ai-full{flex-basis:100%;margin:0}
+.ai-master{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem}
+.ai-master-label{display:flex;align-items:center;gap:.75rem;cursor:pointer;min-height:2.5rem}
+.ai-section-head{display:flex;align-items:center;gap:.75rem;min-height:1.75rem;margin-bottom:.25rem}
+.ai-h{font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:color-mix(in oklab,var(--color-base-content) 70%,transparent);margin:0}
+.ai-unsaved{color:var(--color-warning);font-size:.75rem;font-weight:600}
+[hidden]{display:none!important}
+.ai-row{display:grid;grid-template-columns:1.25rem minmax(0,1fr) 21rem;align-items:center;gap:.5rem 1rem;padding:.75rem .5rem;border-top:1px solid color-mix(in oklab,var(--color-base-content) 10%,transparent)}
+.ai-row:hover,.ai-row:focus-within{background:color-mix(in oklab,var(--color-base-content) 3%,transparent)}
+.ai-icon{width:1.125rem;height:1.125rem;opacity:.65}
+.ai-name{display:flex;flex-direction:column;gap:.35rem;min-width:0}
+.ai-tabs{display:flex;flex-wrap:wrap;gap:.375rem}
+.ai-chip{font-size:.75rem;line-height:1.25rem;padding:0 .5rem;border-radius:var(--radius-selector);border:1px solid color-mix(in oklab,var(--color-base-content) 20%,transparent);color:color-mix(in oklab,var(--color-base-content) 80%,transparent);background:var(--color-base-100);cursor:pointer}
+.ai-chip:hover{border-color:var(--color-primary);color:var(--color-base-content)}
+.ai-chip:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
+.ai-seg{display:grid;grid-template-columns:repeat(3,1fr);background:var(--color-base-100);border:1px solid color-mix(in oklab,var(--color-base-content) 20%,transparent);border-radius:var(--radius-field)}
+.ai-opt{position:relative;display:flex;align-items:center;justify-content:center;min-height:2.5rem;cursor:pointer;font-size:.8125rem;color:color-mix(in oklab,var(--color-base-content) 70%,transparent);border-radius:calc(var(--radius-field) - 1px)}
+.ai-opt + .ai-opt{border-left:1px solid color-mix(in oklab,var(--color-base-content) 12%,transparent)}
+.ai-opt input{position:absolute;inset:0;opacity:0;margin:0;cursor:inherit}
+.ai-opt:hover{color:var(--color-base-content)}
+.ai-opt:has(:checked){font-weight:700;color:var(--color-base-content);background:color-mix(in oklab,var(--color-base-content) 14%,transparent)}
+.ai-read:has(:checked){background:var(--color-primary);color:var(--color-primary-content)}
+.ai-write:has(:checked){background:var(--color-warning);color:var(--color-warning-content)}
+.ai-opt:has(:focus-visible){outline:2px solid var(--color-base-content);outline-offset:2px;z-index:1}
+.ai-off .ai-seg{opacity:.45}.ai-off .ai-opt{cursor:not-allowed}
+.ai-opt:has(:disabled){opacity:.5;cursor:not-allowed}
+.ai-rules{margin:.75rem 0 0;padding-left:1.25rem;list-style:disc;display:grid;gap:.25rem}
+.ai-rules strong{color:var(--color-base-content)}
+.ai-slots{display:grid;grid-template-columns:repeat(3,1fr);gap:.75rem;margin-top:.75rem}
+.ai-slot{border:1px dashed color-mix(in oklab,var(--color-base-content) 25%,transparent);border-radius:var(--radius-box);padding:1.125rem 1rem;color:color-mix(in oklab,var(--color-base-content) 60%,transparent);font-size:.8125rem}
+.ai-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.tab-btn.ai-hit{outline:2px solid var(--color-primary);outline-offset:-1px;color:var(--color-base-content)}
+@media(max-width:767px){.ai-row{grid-template-columns:1.25rem minmax(0,1fr)}.ai-seg{grid-column:1/-1}.ai-slots{grid-template-columns:1fr}.ai-body{padding-inline:0}}
+</style>
 <details id="nav-mcp" class="tw:collapse tw:collapse-arrow tw:bg-base-200 tw:border tw:border-base-300 tw:rounded-[var(--radius-box)] shadow-sm">
-  <summary class="tw:collapse-title tw:flex tw:items-center tw:gap-3">
-    <span class="tw:text-sm tw:font-bold tw:uppercase tw:tracking-wider tw:text-base-content/80">MCP permissions</span>
-    <span id="mcp-status" aria-live="polite" title="Saved MCP access" class="tw:badge tw:badge-sm {{ 'tw:badge-success' if mcp_policy.ENABLE else 'tw:badge-neutral' }}">{{ 'Enabled' if mcp_policy.ENABLE else 'Disabled' }}</span>
+  <summary class="tw:collapse-title ai-head">
+    <span class="tw:text-sm tw:font-bold tw:uppercase tw:tracking-wider tw:text-base-content/80">AI Integration</span>
+    <span class="ai-head-right">
+      <span class="tw:text-xs tw:font-bold tw:uppercase tw:tracking-wider tw:text-base-content/70">MCP permissions</span>
+      <span id="mcp-status" aria-live="polite" title="Saved MCP access" class="tw:badge tw:badge-sm {{ 'tw:badge-success' if mcp_policy.ENABLE else 'tw:badge-neutral' }}">{{ 'Enabled' if mcp_policy.ENABLE else 'Disabled' }}</span>
+    </span>
   </summary>
   <div class="tw:collapse-content">
-    <div class="tw:card-body tw:gap-4">
-      <label class="tw:flex tw:items-center tw:gap-3">
-        <input type="checkbox" class="tw:toggle tw:toggle-primary" id="mcp-enable"
-               {% if mcp_policy.ENABLE %}checked{% endif %}>
-        Enable MCP access
-      </label>
-      <p>When off, all areas are denied. Saving permissions does not start a server or connect a client.</p>
-      {% for key, label in mcp_areas.items() %}
-      <div class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
-        <label for="mcp-{{ key }}">{{ label }}</label>
-        <select id="mcp-{{ key }}" data-area="{{ key }}" class="tw:select tw:bg-base-100">
-          {% for value, text in mcp_levels.items() %}
-          <option value="{{ value }}"{% if mcp_policy[key] == value %} selected{% endif %}>{{ text }}</option>
-          {% endfor %}
-        </select>
+    <div class="ai-body">
+
+      <div class="ai-master">
+        <label class="ai-master-label">
+          <input type="checkbox" class="tw:toggle tw:toggle-primary" id="mcp-enable" {% if mcp_policy.ENABLE %}checked{% endif %} aria-describedby="mcp-enable-help">
+          <span class="tw:font-semibold">Enable MCP access</span>
+        </label>
+        <span id="mcp-summary" class="ai-muted" aria-live="polite"></span>
+        <p id="mcp-enable-help" class="ai-muted ai-full">When off, all areas are denied and your choices below are kept. Saving permissions does not start a server or connect a client.</p>
       </div>
-      {% endfor %}
-      <label class="tw:flex tw:items-center tw:gap-3">
-        <input type="checkbox" class="tw:toggle tw:toggle-primary" id="mcp-direct"
-               {% if mcp_policy.get('DIRECT_SAVE') %}checked{% endif %}>
-        Allow direct saves in Capture Read+Write
-      </label>
-      <p>Direct saves let the connected client save reviewed settings without a second approval.
-        Leave this off for independent administrator review. Neither mode reloads the camera.
-        Save permissions and reopen Config before using a new mode.</p>
-      {% if not mcp_policy.get('DIRECT_SAVE') %}
-      <details><summary>Advanced · Independent WebUI approval</summary>
-      <h3 class="tw:font-bold">Review a Capture proposal</h3>
-      <p>Save any pending Config edits first. Paste the proposal JSON here. Approval creates a saved revision only. The running camera is not reloaded.</p>
-      <label for="mcp-proposal">Proposal or selective rollback</label>
-      <textarea id="mcp-proposal" rows="4" maxlength="12000" class="tw:textarea tw:w-full tw:font-mono"></textarea>
-      <button type="button" id="mcp-preview" class="tw:btn">Check proposal</button>
-      <pre id="mcp-review" aria-live="polite" class="tw:whitespace-pre-wrap"></pre>
-      <label for="mcp-password">Local administrator password for this approval only. Never paste it into MCP.</label>
-      <input type="password" id="mcp-password" autocomplete="off" disabled>
-      <button type="button" id="mcp-approve" class="tw:btn tw:btn-primary" disabled>Approve and save this exact change</button>
-      <script>
-        (() => {
-          const input = document.getElementById('mcp-proposal');
-          const output = document.getElementById('mcp-review');
-          const approve = document.getElementById('mcp-approve');
-          const preview = document.getElementById('mcp-preview');
-          const password = document.getElementById('mcp-password');
-          let reviewed;
-          function reset() {
-            reviewed = null;
-            password.value = '';
-            password.disabled = approve.disabled = true;
-            output.textContent = '';
-          }
-          input.oninput = reset;
-          function submit(action, proposal) {
-            const body = {action, proposal};
-            if (action === 'approve') body.operator_password = password.value;
-            reset();
-            input.disabled = preview.disabled = true;
-            $.ajax({
-              type: 'POST', url: "{{ url_for('indi_allsky.mcp_review') }}",
-              dataType: 'json', contentType: 'application/json', data: JSON.stringify(body)
-            }).done(result => {
-              if (action === 'approve') {
-                output.textContent = 'Saved revision ' + result.saved_revision +
-                  '. Camera not reloaded. Reopen Config before making other edits.';
-                document.getElementById('save-button').disabled = true;
-                return;
-              }
-              reviewed = result.proposal;
-              output.textContent = 'Review expires in five minutes.\n' + JSON.stringify(reviewed, null, 2);
-              password.disabled = approve.disabled = false;
-            }).fail(xhr => {
-              output.textContent = action === 'approve' && (!xhr.status || xhr.status === 200 || xhr.status >= 500)
-                ? 'Save outcome uncertain. Check the latest revision before retrying.'
-                : 'Review refused. Check sign-in, permissions and revision.';
-            }).always(() => { input.disabled = preview.disabled = false; });
-          }
-          preview.onclick = () => {
-            try { submit('preview', JSON.parse(input.value)); }
-            catch { reset(); output.textContent = 'Enter valid proposal JSON.'; }
-          };
-          approve.onclick = () => { if (reviewed) submit('approve', reviewed); };
-        })();
-      </script>
-      </details>
-      {% endif %}
+
+      <section aria-labelledby="ai-perm-h">
+        <div class="ai-section-head">
+          <h3 id="ai-perm-h" class="ai-h">Permission areas</h3>
+          <span id="mcp-unsaved" class="ai-unsaved" hidden>Unsaved changes</span>
+        </div>
+        <div id="ai-areas" class="ai-areas" data-layout="list">
+{% set groups = {
+    'CAPTURE': ('camera', {'camera': 'Camera', 'image': 'Image', 'processing': 'Processing'}),
+    'PRESENTATION': ('film', {'overlays': 'Overlays', 'timelapse': 'Timelapse'}),
+    'ADMIN': ('settings', {'location': 'Location', 'admin': 'Admin'}),
+    'STORAGE': ('database', {'filetransfer': 'File Transfer', 's3': 'Object Storage', 'syncapi': 'SyncAPI'}),
+    'TELEMETRY': ('activity', {'mqtt': 'MQTT', 'sensors': 'Sensors', 'devices': 'Devices'}),
+    'SHARING': ('globe', {'youtube': 'YouTube', 'allskymap': 'Allsky Map', 'global-allsky-map': 'AllSkyTeam Map'}),
+    'TRACKING': ('satellite', {'adsb': 'ADS-B', 'sat_track': 'Satellite Tracking'}),
+} %}
+          {% for key,label in mcp_areas.items() %}
+          {% set icon,tabs = groups[key] %}
+          {% set legacy = key == 'CAPTURE' and mcp_policy[key] == 'write' and not mcp_policy.get('DIRECT_SAVE') %}
+          <div class="ai-row" data-area="{{ key }}" data-tabs="{{ tabs|join(' ') }}">
+            <i class="ai-icon tw:icon-[lucide--{{ icon }}]" aria-hidden="true"></i>
+            <div class="ai-name">
+              <strong id="lbl-{{ key }}">{{ label }}</strong>
+              <span class="ai-tabs">
+                {% for tab,title in tabs.items() %}
+                <button type="button" class="ai-chip" data-goto="{{ tab }}" title="Open the {{ title }} tab">{{ title }}</button>
+                {% endfor %}
+              </span>
+              <span class="ai-muted">{{ {'CAPTURE':'26 reviewed settings · 23 editable · image history and dark counts', 'PRESENTATION':'Generated media summaries only'}.get(key, 'Not available') }}</span>
+              {% if legacy %}
+              <span class="ai-unsaved" id="mcp-legacy">Independent approval retained. Select Read+Write to allow direct saves.</span>
+              {% endif %}
+            </div>
+            <div class="ai-seg" role="radiogroup" aria-labelledby="lbl-{{ key }}">
+              {% for value,text in mcp_levels.items() %}
+              {% set supported = value == 'disabled' or key == 'CAPTURE' or (key == 'PRESENTATION' and value == 'read') %}
+              <label class="ai-opt ai-{{ value }}">
+                <input type="radio" name="mcp-{{ key }}" autocomplete="off" value="{{ value }}"{% if not legacy and mcp_policy[key] == value %} checked{% endif %}
+                       {% if not supported %}data-unavailable disabled{% endif %}>
+                <span>{{ text }}</span>
+              </label>
+              {% endfor %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        <ul class="ai-muted ai-rules">
+          <li><strong>Read</strong> lets a connected client view supported settings and data.</li>
+          <li><strong>Read+Write</strong> also lets it save changes directly, with no second approval. The camera is not reloaded.</li>
+          <li>Only settings that MCP supports are available. These MCP permissions can never be changed through MCP.</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="ai-conn-h" class="ai-future">
+        <div class="ai-section-head">
+          <h3 id="ai-conn-h" class="ai-h">Connection settings</h3>
+          <span class="tw:badge tw:badge-sm tw:badge-outline">Not available</span>
+        </div>
+        <p class="ai-muted">Space reserved for possible future options. Nothing here exists yet.</p>
+        <div class="ai-slots">
+          <div class="ai-slot">Client connections</div>
+          <div class="ai-slot">Client sign-in</div>
+          <div class="ai-slot">Network access</div>
+        </div>
+      </section>
+
     </div>
   </div>
 </details>
+<script>
+const aiPermissions = (() => {
+    const panel = document.getElementById('nav-mcp');
+    const master = panel.querySelector('#mcp-enable');
+    const rows = [...panel.querySelectorAll('.ai-row')];
+    let saved = {{ mcp_policy | tojson }};
+    let draft = {...saved};
+
+    function refresh() {
+        panel.querySelector('#ai-areas').classList.toggle('ai-off', !draft.ENABLE);
+        panel.querySelectorAll('.ai-seg input').forEach(input => {
+            input.disabled = !draft.ENABLE || input.hasAttribute('data-unavailable');
+        });
+        const legacy = panel.querySelector('#mcp-legacy');
+        const independent = draft.CAPTURE === 'write' && !draft.DIRECT_SAVE;
+        if (legacy) legacy.hidden = !independent;
+        const count = level => rows.filter(row => draft[row.dataset.area] === level).length;
+        panel.querySelector('#mcp-summary').textContent = !draft.ENABLE ? 'All 7 areas denied' :
+            (independent ? 'Independent approval, ' : '') +
+            (count('write') - Number(independent)) + ' Read+Write, ' + count('read') + ' Read, ' +
+            count('disabled') + ' Disabled';
+        panel.querySelector('#mcp-unsaved').hidden = JSON.stringify(saved) === JSON.stringify(draft);
+    }
+
+    // Serialize explicit changes only. A legacy write grant has no selected direct radio.
+    master.addEventListener('change', () => { draft.ENABLE = master.checked; refresh(); });
+    for (const row of rows) {
+        const key = row.dataset.area;
+        row.addEventListener('change', event => {
+            const input = event.target;
+            if (!input.matches('input:checked:enabled')) return;
+            draft[key] = input.value;
+            if (key === 'CAPTURE') {
+                if (input.value === 'write') draft.DIRECT_SAVE = true;
+                else delete draft.DIRECT_SAVE;
+            }
+            refresh();
+        });
+        const tabs = row.dataset.tabs.split(' ').map(id => document.getElementById('nav-' + id + '-tab'));
+        const highlight = on => tabs.forEach(tab => tab?.classList.toggle('ai-hit', on));
+        row.addEventListener('mouseenter', () => highlight(true));
+        row.addEventListener('mouseleave', () => highlight(false));
+        row.addEventListener('focusin', () => highlight(true));
+        row.addEventListener('focusout', () => highlight(false));
+        row.querySelectorAll('[data-goto]').forEach(chip => chip.addEventListener('click', () => {
+            const tab = document.getElementById('nav-' + chip.dataset.goto + '-tab');
+            tab.click();
+            tab.focus();
+            highlight(false);
+        }));
+    }
+    refresh();
+    return {read: () => ({...draft}), saved: value => { saved = value; refresh(); }};
+})();
+</script>

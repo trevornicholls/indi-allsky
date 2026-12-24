@@ -14,12 +14,14 @@ def exchange(sock, proposal):
         sock.sendall(payload)
         sock.shutdown(socket.SHUT_WR)
         with sock.makefile("rb") as reply:
-            result = json.loads(reply.read(1024))
+            result = json.loads(reply.read(4096))
         if result.get("error") in ("ACCESS_DENIED", "REVISION_CONFLICT", "VALIDATION_FAILED"):
             return {"error": result["error"]}
         if (type(result["saved_revision"]) is int and result["runtime_applied"] is False
-                and type(result["reload_required"]) is bool):
-            return {k: result[k] for k in ("saved_revision", "runtime_applied", "reload_required")}
+                and (type(result["reload_required"]) is bool or result["reload_required"] is None)):
+            return {k: result[k] for k in ("saved_revision", "runtime_applied", "reload_required",
+                                          "loaded_revision_marker", "warnings", "pending_settings",
+                                          "other_pending", "advice_changed", "comparison")}
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         pass
     return {"error": "CHECK_SAVED_REVISION"}

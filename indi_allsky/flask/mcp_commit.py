@@ -8,10 +8,8 @@ from flask import current_app
 
 from . import db
 from .mcp_review import GuardedConfig, config_app
-from .models import IndiAllSkyDbConfigTable as Revision
 from ..mcp.commit_client import LIMIT
 from ..mcp.proposals import CaptureSettings, policy_row
-from ..mcp.setting_schema import apply_patch
 from ..mcp_policy import direct
 
 
@@ -30,16 +28,13 @@ def _save(proposal):
         if proposal["expected_revision"] != revision:
             return {"error": "REVISION_CONFLICT"}
         settings = CaptureSettings(raw, proposal["camera_id"], write=True)
+        preview = proposal.get("advice")
         proposal = settings.verify(proposal)
-        # Compare only the submitted leaves against the last loaded marker.
-        # This is not telemetry. A missing record requires a conservative reload.
-        marker = raw.execute("SELECT value FROM state WHERE key='CONFIG_ID'").fetchone()
-        loaded = db.session.get(Revision, int(marker[0])) if marker else None
-        patch = {key: item["after"] for key, item in proposal["diff"].items()}
-        reload_required = loaded is None or loaded.data != apply_patch(loaded.data, patch)
+        advice = proposal["advice"]
         cfg = GuardedConfig()
         cfg.store(proposal, "system", client=True)
-        return dict(saved_revision=cfg.config_id, runtime_applied=False, reload_required=reload_required)
+        return dict(saved_revision=cfg.config_id, runtime_applied=False,
+                    advice_changed=preview != advice, **advice)
     except Exception:
         if getattr(cfg, "_commit_attempted", False):
             return {"error": "CHECK_SAVED_REVISION"}

@@ -59,7 +59,7 @@ def admin(user, login_disabled):
             and getattr(user, "is_admin", False) is True)
 
 
-def submission(data, allowed, revision):
+def submission(data, allowed, revision, current=None):
     """The regular Config POST can omit this section, but cannot partially set it."""
     if type(data) is not dict:
         raise ValueError
@@ -71,4 +71,16 @@ def submission(data, allowed, revision):
     if (keys != {"MCP", "MCP_REVISION"} or type(data["MCP_REVISION"]) is not int
             or data["MCP_REVISION"] != revision or not valid(data["MCP"])):
         raise ValueError
-    return data["MCP"].copy()
+    policy = data["MCP"]
+    old = current if valid(current) else disabled()
+    for key in AREAS:
+        if policy[key] in ("disabled", old[key]):
+            continue
+        if key == "CAPTURE" and (policy[key] == "read" or policy.get("DIRECT_SAVE")):
+            continue
+        if key == "PRESENTATION" and policy[key] == "read":
+            continue
+        raise ValueError
+    if policy.get("DIRECT_SAVE") and policy["CAPTURE"] != "write" and not old.get("DIRECT_SAVE"):
+        raise ValueError
+    return policy.copy()
