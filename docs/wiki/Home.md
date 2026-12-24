@@ -86,6 +86,7 @@ Welcome to the indi-allsky wiki!
 * [AllskyTeam Map](AllskyTeam-Map)
 * [Grafana, Telegraf & InfluxDB](Grafana-Telegraf-Influx-Integration)
 * [Web Status Configuration](Web-Status-Configuration)
+* [Model Context Protocol (MCP)](Model-Context-Protocol-(MCP))
 
 # File Transfers & Cloud Storage
 * [File Transfers](File-transfers)
