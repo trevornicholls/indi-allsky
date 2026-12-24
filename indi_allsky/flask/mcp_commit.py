@@ -11,6 +11,62 @@ from .mcp_review import GuardedConfig, config_app
 from ..mcp.commit_client import LIMIT
 from ..mcp.proposals import CaptureSettings, policy_row
 from ..mcp_policy import direct
+from ..mcp.setting_schema import CAPTURE_FIELDS
+
+
+class _ForComparison(GuardedConfig):
+    """Load one stored revision through the native defaults and decryption path."""
+
+    def __init__(self, revision):
+        self.revision = revision
+        super().__init__()
+
+    def _getConfigEntry(self):
+        return super()._getConfigEntry(self.revision)
+
+    def unreviewed(self):
+        data = self.config
+        data.pop("MCP", None)
+        for name in CAPTURE_FIELDS:
+            *groups, leaf = name.split("__")
+            target = data
+            for group in groups:
+                target = target[group]
+            target.pop(leaf, None)
+        tags = data["YOUTUBE"].get("TAGS")
+        if isinstance(tags, list):
+            data["YOUTUBE"]["TAGS"] = set(tags)
+        return dict(data)
+
+
+def _other_pending(current, loaded):
+    # Never return decrypted data, key names or exception details.
+    try:
+        return _ForComparison(current).unreviewed() != _ForComparison(loaded).unreviewed()
+    except Exception:
+        return None
+
+
+def _preview(request):
+    """Compare only the actual head and loaded marker in one read snapshot."""
+    try:
+        if (current_app.config.get("LOGIN_DISABLED", True) or db.engine.dialect.name != "sqlite"
+                or not current_app.config.get("LOCAL_AUTH_ENABLE", False)
+                or set(request) != {"compare_revision", "loaded_revision"}
+                or any(type(v) is not int for v in request.values())):
+            return None
+        connection = db.session.connection()
+        connection.exec_driver_sql("BEGIN")
+        raw = connection.connection.driver_connection
+        revision, policy = policy_row(raw)
+        loaded = int(raw.execute("SELECT value FROM state WHERE key='CONFIG_ID'").fetchone()[0])
+        if (direct(policy) and 0 < loaded < revision and revision == request["compare_revision"]
+                and loaded == request["loaded_revision"]):
+            return _other_pending(revision, loaded)
+    except Exception:
+        return None
+    finally:
+        db.session.rollback()
 
 
 def _save(proposal):
@@ -27,7 +83,7 @@ def _save(proposal):
             return {"error": "ACCESS_DENIED"}
         if proposal["expected_revision"] != revision:
             return {"error": "REVISION_CONFLICT"}
-        settings = CaptureSettings(raw, proposal["camera_id"], write=True)
+        settings = CaptureSettings(raw, proposal["camera_id"], write=True, compare=_other_pending)
         preview = proposal.get("advice")
         proposal = settings.verify(proposal)
         advice = proposal["advice"]
@@ -58,7 +114,10 @@ def handle(sock):
                 result = {"error": "VALIDATION_FAILED"}
             else:
                 with config_app.app_context():
-                    result = _save(proposal)
+                    if isinstance(proposal, dict) and "compare_revision" in proposal:
+                        result = {"other_pending": _preview(proposal)}
+                    else:
+                        result = _save(proposal)
     sock.sendall(json.dumps(result).encode())
 
 

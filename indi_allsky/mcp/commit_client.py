@@ -15,6 +15,9 @@ def exchange(sock, proposal):
         sock.shutdown(socket.SHUT_WR)
         with sock.makefile("rb") as reply:
             result = json.loads(reply.read(4096))
+        if "compare_revision" in proposal:
+            flag = result.get("other_pending")
+            return {"other_pending": flag if type(flag) is bool else None}
         if result.get("error") in ("ACCESS_DENIED", "REVISION_CONFLICT", "VALIDATION_FAILED"):
             return {"error": result["error"]}
         if (type(result["saved_revision"]) is int and result["runtime_applied"] is False
@@ -27,7 +30,7 @@ def exchange(sock, proposal):
     return {"error": "CHECK_SAVED_REVISION"}
 
 
-def commit(proposal):
+def _request(proposal):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(20)
         try:
@@ -35,3 +38,14 @@ def commit(proposal):
         except OSError:
             return {"error": "SAVE_UNAVAILABLE"}
         return exchange(sock, proposal)
+
+
+def commit(proposal):
+    if "compare_revision" in proposal:
+        return {"error": "INVALID_REQUEST"}
+    return _request(proposal)
+
+
+def compare(current, loaded):
+    """Request a boolean from the application. Never accept arbitrary reply data."""
+    return _request({"compare_revision": current, "loaded_revision": loaded}).get("other_pending")

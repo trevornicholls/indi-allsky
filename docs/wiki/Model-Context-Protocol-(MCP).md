@@ -1,4 +1,6 @@
-# Local MCP diagnostics · experimental
+# Local MCP diagnostics · historical fixture guide
+
+For the restricted application connector and current Admin choices, see the [Capture save guide](../mcp-capture-save.md). The approval steps below apply only to the isolated fixture.
 
 Phase 1 supports a local stdio client with an operator-selected SQLite snapshot and one camera. No HTTP transport, service, configuration access, jobs, logs, image bytes, prompts or resources are registered. The other upstream tool modules are unregistered and must stay outside this process.
 

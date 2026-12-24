@@ -3539,7 +3539,9 @@ class ConfigView(FormView):
 
         if mcp_policy.admin(current_user, app.config['LOGIN_DISABLED']):
             policy = self.indi_allsky_config.get('MCP')
-            context['mcp_policy'] = policy if mcp_policy.valid(policy) else mcp_policy.disabled()
+            context['mcp_policy'] = mcp_policy.panel_policy(policy)
+            context['mcp_legacy'] = (mcp_policy.valid(policy) and policy['CAPTURE'] == 'write'
+                                     and not policy.get('DIRECT_SAVE'))
             context['mcp_areas'] = mcp_policy.AREAS
             context['mcp_levels'] = mcp_policy.LEVELS
 
@@ -3589,7 +3591,7 @@ class AjaxConfigView(BaseView):
         try:
             policy = mcp_policy.submission(
                 request.json, mcp_policy.admin(current_user, app.config['LOGIN_DISABLED']),
-                self.indi_allsky_config_id, self.indi_allsky_config.get('MCP'))
+                self.indi_allsky_config_id)
         except PermissionError:
             return jsonify(form_global=['MCP requires an authenticated administrator.']), 403
         except ValueError:

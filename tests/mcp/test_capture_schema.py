@@ -354,8 +354,11 @@ def test_direct_encrypted_save_and_uncertain_response(encrypted, monkeypatch):
 def test_capture_advice(encrypted):
     from indi_allsky.mcp.proposals import CaptureSettings
     with app.app_context():
+        from indi_allsky.flask.mcp_commit import _other_pending
+
         def preview(patch):
-            view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+            view = CaptureSettings(db.session.connection().connection.driver_connection, 1,
+                                   write=True, compare=_other_pending)
             return view.prepare(view.revision, patch)["advice"]
 
         def codes(patch):
@@ -394,6 +397,7 @@ def test_capture_advice(encrypted):
         db.session.commit()
         unknown = preview({DAY: 3})
         assert unknown["comparison"] == "cannot compare"
+        assert "CANNOT_COMPARE" in {item["code"] for item in unknown["warnings"]}
         assert unknown["other_pending"] is unknown["reload_required"] is None
 
 
@@ -419,3 +423,39 @@ def test_wiki_bundle(encrypted, monkeypatch):
         monkeypatch.setattr(reference, "__version__", "different")
         info = reference.explain("IMAGE_SCALE", view)
         assert info["page"] is info["entry"] is info["local_note"] is None
+
+def test_private_comparison(encrypted, monkeypatch):
+    from indi_allsky.flask.mcp_commit import _preview, _other_pending
+    from indi_allsky.mcp.proposals import CaptureSettings
+
+    monkeypatch.setitem(app.config, "LOGIN_DISABLED", False)
+    monkeypatch.setitem(app.config, "LOCAL_AUTH_ENABLE", True)
+    with app.app_context():
+        data = deepcopy(db.session.get(Revision, 1).data)
+        data["MCP"]["DIRECT_SAVE"] = True
+        cipher = Fernet(app.config["PASSWORD_KEY"].encode())
+        for rev, secret, expected in [(2, b"disposable", False), (3, b"changed", True), (4, None, None)]:
+            token = cipher.encrypt(secret).decode() if secret else "malformed"
+            assert token != encrypted
+            data["ALLSKYMAP"]["API_KEY_E"] = token
+            db.session.add(_revision(deepcopy(data), "Fixture", True))
+            db.session.commit()
+            request = dict(compare_revision=rev, loaded_revision=1)
+            assert _preview(request) is expected
+            assert _preview(dict(request, loaded_revision=2)) is None
+            assert _preview(dict(request, extra=True)) is None
+            view = CaptureSettings(db.session.connection().connection.driver_connection,
+                                   1, write=True, compare=_other_pending)
+            advice = view.prepare(rev, {"IMAGE_SCALE": 81})["advice"]
+            assert advice["other_pending"] is expected
+            codes = {w["code"] for w in advice["warnings"]}
+            assert ("OTHERS_PENDING" in codes) == (expected is True)
+            assert ("CANNOT_COMPARE" in codes) == (expected is None)
+            for text in (token, encrypted, "disposable", "changed", "ALLSKYMAP", "API_KEY"):
+                assert text not in str(advice)
+        data["MCP"]["ENABLE"] = False
+        data["ALLSKYMAP"]["API_KEY_E"] = encrypted
+        db.session.add(_revision(data, "Revoked", True))
+        db.session.commit()
+        assert _preview(dict(compare_revision=5, loaded_revision=1)) is None
+        assert db.session.query(Revision).count() == 5

@@ -37,7 +37,26 @@ def valid(policy):
 def permits(policy, area, *, write=False):
     if not valid(policy) or not policy["ENABLE"] or area not in AREAS:
         return False
+    # Frozen ceiling for the original policy format. New tools alone must
+    # never activate dormant grants. Future areas need fresh, versioned consent.
+    if area == "PRESENTATION":
+        return not write and policy[area] in ("read", "write")
+    if area != "CAPTURE":
+        return False
     return policy[area] == "write" or (not write and policy[area] == "read")
+
+
+def panel_policy(policy):
+    """Only supported grants survive a new Admin save. Legacy writes become Read."""
+    result = disabled()
+    if valid(policy):
+        result["ENABLE"] = policy["ENABLE"]
+        for area in ("CAPTURE", "PRESENTATION"):
+            if policy[area] in ("read", "write"):
+                result[area] = "read"
+        if policy["CAPTURE"] == "write" and policy.get("DIRECT_SAVE"):
+            result.update(CAPTURE="write", DIRECT_SAVE=True)
+    return result
 
 
 def direct(policy):
@@ -59,7 +78,7 @@ def admin(user, login_disabled):
             and getattr(user, "is_admin", False) is True)
 
 
-def submission(data, allowed, revision, current=None):
+def submission(data, allowed, revision):
     """The regular Config POST can omit this section, but cannot partially set it."""
     if type(data) is not dict:
         raise ValueError
@@ -72,15 +91,6 @@ def submission(data, allowed, revision, current=None):
             or data["MCP_REVISION"] != revision or not valid(data["MCP"])):
         raise ValueError
     policy = data["MCP"]
-    old = current if valid(current) else disabled()
-    for key in AREAS:
-        if policy[key] in ("disabled", old[key]):
-            continue
-        if key == "CAPTURE" and (policy[key] == "read" or policy.get("DIRECT_SAVE")):
-            continue
-        if key == "PRESENTATION" and policy[key] == "read":
-            continue
-        raise ValueError
-    if policy.get("DIRECT_SAVE") and policy["CAPTURE"] != "write" and not old.get("DIRECT_SAVE"):
+    if policy != panel_policy(policy):
         raise ValueError
     return policy.copy()

@@ -436,7 +436,9 @@ def test_direct_capture_commit(admin_env):
     db.session.commit()
 
     def settings():
-        return CaptureSettings(db.session.connection().connection.driver_connection, camera, write=True)
+        from indi_allsky.flask.mcp_commit import _other_pending
+        return CaptureSettings(db.session.connection().connection.driver_connection, camera,
+                               write=True, compare=_other_pending)
 
     proposal = settings().prepare(rev, {"IMAGE_SCALE": 99})
     assert _save(proposal) == {"error": "ACCESS_DENIED"}

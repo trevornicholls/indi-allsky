@@ -179,16 +179,13 @@ def test_restricted_application_session(tmp_path):
         save(2, ENABLE=True, CAPTURE="write")
         assert len(call(server, "discover_settings")["settings"]) == 26
         args = dict(expected_revision=2, patch={"IMAGE_SCALE": 80})
-        preview = call(server, "prepare_change", **args)
-        assert set(preview["diff"]) == {"IMAGE_SCALE"}
-        assert preview["advice"]["other_pending"] is False
-        assert not preview["advice"]["pending_settings"]
-        assert "SECRET_FIXTURE" not in str(preview)
+        assert "prepare_change" not in names(server)
+        assert not any(f["writable"] for f in call(server, "discover_settings")["settings"].values())
+        with pytest.raises(ToolError, match="ACCESS_DENIED"):
+            call(server, "prepare_change", **args)
         assert "commit_proposal" not in names(server)
         with pytest.raises(ToolError):
             call(server, "read_settings", names=["HIDDEN"])
-        with pytest.raises(ToolError, match="REVISION_CONFLICT"):
-            call(server, "prepare_change", expected_revision=1, patch=args["patch"])
         assert call(server, "audit_dark_library")["dataset"] == "isolated_copy"
         save(3, ENABLE=True, CAPTURE="read")
         assert "explain_setting" in names(server)
@@ -209,6 +206,12 @@ def test_restricted_application_session(tmp_path):
         writer.execute("update state set value='1' where key='DB_CAMERA_ID'")
         writer.commit()
         save(4, ENABLE=True, CAPTURE="write", DIRECT_SAVE=True)
+        with pytest.raises(ToolError, match="REVISION_CONFLICT"):
+            call(server, "prepare_change", expected_revision=1, patch=args["patch"])
+        preview = call(server, "prepare_change", expected_revision=4, patch=args["patch"])
+        assert set(preview["diff"]) == {"IMAGE_SCALE"}
+        assert "CANNOT_COMPARE" in {w["code"] for w in preview["advice"]["warnings"]}
+        assert "SECRET_FIXTURE" not in str(preview)
         assert "commit_proposal" in names(server)
         assert call(server, "commit_proposal", proposal={"test": 1}) == {"ok": True}
         save(5, ENABLE=True, CAPTURE="write")
@@ -259,14 +262,15 @@ def test_grants_require_explicit_direct_mode():
     old = dict(policy.disabled(), ENABLE=True, CAPTURE="write")
 
     def submit(current, **change):
-        return policy.submission(dict(MCP=dict(current, **change), MCP_REVISION=1), True, 1, current)
+        return policy.submission(dict(MCP=dict(current, **change), MCP_REVISION=1), True, 1)
 
-    assert not policy.direct(submit(old, PRESENTATION="read"))
+    old = policy.panel_policy(old)
+    assert old["CAPTURE"] == "read" and not policy.direct(submit(old, PRESENTATION="read"))
     assert not policy.direct(submit(submit(old, ENABLE=False), ENABLE=True))
-    granted = submit(old, DIRECT_SAVE=True)
+    granted = submit(old, CAPTURE="write", DIRECT_SAVE=True)
     assert policy.direct(submit(granted, PRESENTATION="read"))
     assert policy.direct(submit(submit(granted, ENABLE=False), ENABLE=True))
-    assert not policy.direct(submit(granted, CAPTURE="read", DIRECT_SAVE=False))
+    assert not policy.direct(submit(policy.panel_policy(dict(granted, CAPTURE="read"))))
     for change in (dict(CAPTURE="write"), dict(PRESENTATION="write"), dict(ADMIN="read"),
                    dict(DIRECT_SAVE=True), dict(STORAGE="write")):
         with pytest.raises(ValueError):
@@ -289,3 +293,41 @@ def test_local_advice_reply():
         peer.sendall(json.dumps(dict(reply, extra="hidden")).encode())
         peer.shutdown(socket.SHUT_WR)
         assert exchange(client, {}) == reply
+
+def test_dormant_grants():
+    stored = dict.fromkeys(policy.AREAS, "write")
+    stored.update(ENABLE=True, DIRECT_SAVE=True)
+    assert policy.direct(stored)
+    assert policy.permits(stored, "PRESENTATION")
+    assert not policy.permits(stored, "PRESENTATION", write=True)
+    for key in policy.AREAS.keys() - {"CAPTURE", "PRESENTATION"}:
+        for level in ("read", "write"):
+            stored[key] = level
+            assert not policy.permits(stored, key)
+            assert not policy.permits(stored, key, write=True)
+            assert policy.panel_policy(stored)[key] == "disabled"
+    assert policy.panel_policy(stored)["PRESENTATION"] == "read"
+
+
+def test_comparison_wire_is_boolean_only(monkeypatch):
+    import socket
+    import json
+    from indi_allsky.flask import mcp_commit
+    from indi_allsky.mcp.commit_client import exchange, commit
+    request = {"compare_revision": 9, "loaded_revision": 7}
+    assert commit(request) == {"error": "INVALID_REQUEST"}
+    monkeypatch.setattr(mcp_commit.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=65534))
+    monkeypatch.setattr(mcp_commit, "_save", lambda _: pytest.fail("unexpected save"))
+    monkeypatch.setattr(mcp_commit, "_preview", lambda arg: arg == request)
+    client, peer = socket.socketpair()
+    with client, peer:
+        client.sendall(json.dumps(request).encode())
+        client.shutdown(socket.SHUT_WR)
+        mcp_commit.handle(peer)
+        assert json.loads(client.recv(256)) == {"other_pending": True}
+    for sent, expected in [(True, True), (False, False), ("private", None), (0, None)]:
+        client, peer = socket.socketpair()
+        with client, peer:
+            peer.sendall(json.dumps(dict(other_pending=sent, extra="hidden")).encode())
+            peer.shutdown(socket.SHUT_WR)
+            assert exchange(client, request) == {"other_pending": expected}

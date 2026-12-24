@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from ..mcp_policy import AUDIT_NOTE, permits
+from ..mcp_policy import AUDIT_NOTE, permits, panel_policy
 from ..exposure.qhy5lii_c import limits
 from .capture_schema import CameraBounds
 from .advice import effects
@@ -63,9 +63,12 @@ def audit_note(proposal):
 class CaptureSettings:
     """One request, one consistent read transaction. No configuration cache."""
 
-    def __init__(self, conn, camera_id, *, write=False):
+    def __init__(self, conn, camera_id, *, write=False, restricted=False, compare=None):
         self.conn = conn
         self.revision, policy = policy_row(conn)
+        self.compare = compare
+        if restricted:
+            policy = panel_policy(policy)
         if not permits(policy, "CAPTURE", write=write):
             raise Rejected("Capture permission denied")
         self.writable = permits(policy, "CAPTURE", write=True)
@@ -151,7 +154,7 @@ class CaptureSettings:
         if not diff:
             raise Rejected("No change")
         return dict(self._proposal(self.revision, diff, undo),
-                    advice=effects(self.conn, self.revision, self.values, diff, _flat))
+                    advice=effects(self.conn, self.revision, self.values, diff, _flat, self.compare))
 
     def verify(self, proposal):
         patch = {key: item["after"] for key, item in proposal["diff"].items()}

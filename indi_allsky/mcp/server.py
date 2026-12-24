@@ -165,9 +165,10 @@ def main(*, policy_reader=None):
     try:
         if args.application:
             from .integrated import create_application_server
-            from .commit_client import commit
+            from .commit_client import commit, compare
             server = create_application_server(args.database, args.camera_id, live=args.live_data,
-                                               commit=commit if args.live_data else None)
+                                               commit=commit if args.live_data else None,
+                                               compare=compare if args.live_data else None)
         else:
             server = create_mcp_server(args.database, args.camera_id, policy_reader=policy_reader)
     except (OSError, ValueError):

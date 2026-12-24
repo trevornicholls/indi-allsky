@@ -5,6 +5,7 @@ import sqlite3
 from pydantic import StrictInt, StrictStr
 
 from .diagnostics import Diagnostics
+from ..mcp_policy import panel_policy
 from .proposals import CaptureSettings, policy_row
 from .reference import explain
 from .server import create_mcp_server
@@ -15,10 +16,9 @@ def _authorize(action, table, column, database, source):
         return sqlite3.SQLITE_OK
     if action == sqlite3.SQLITE_SELECT and not source:
         return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_FUNCTION and column in ("->", "like", "json_remove") and not source:
+    if action == sqlite3.SQLITE_FUNCTION and column in ("->", "like") and not source:
         return sqlite3.SQLITE_OK
     allowed = {
-        "json_tree": ("fullkey", "path", "type", "atom"),
         "config": ("id", "data", "createDate", "note", "user_id"),
         "camera": ("id", "local", "hidden", "minGain", "maxGain", "minBinning", "maxBinning", "minExposure", "maxExposure"),
         "state": ("key", "value"),
@@ -39,10 +39,10 @@ class SettingsReader(Diagnostics):
 
     def policy(self):
         with self.transaction() as conn:
-            return policy_row(conn)[1]
+            return panel_policy(policy_row(conn)[1])
 
 
-def create_application_server(database, camera_id, *, live=False, commit=None):
+def create_application_server(database, camera_id, *, live=False, commit=None, compare=None):
     dataset = "live" if live else "isolated_copy"
     reader = SettingsReader(database, camera_id, direct=True)
     server = create_mcp_server(database, camera_id, policy_reader=reader.policy, direct=True, live=live)
@@ -59,33 +59,33 @@ def create_application_server(database, camera_id, *, live=False, commit=None):
     def discover_settings() -> dict[str, object]:
         """Reviewed Capture settings and saved revision. Only direct grants offer commit_proposal."""
         with reader.transaction() as conn:
-            return dict(CaptureSettings(conn, camera_id).describe(), dataset=dataset)
+            return dict(CaptureSettings(conn, camera_id, restricted=True).describe(), dataset=dataset)
 
     @server.tool()
     def explain_setting(name: StrictStr) -> dict[str, object]:
         """One reviewed Capture field. Offline reference only. Null entry means no matched excerpt."""
         with reader.transaction() as conn:
-            settings = CaptureSettings(conn, camera_id)
+            settings = CaptureSettings(conn, camera_id, restricted=True)
             return dict(explain(name, settings), camera_id=camera_id, dataset=dataset)
 
     @server.tool()
     def read_settings(names: list[StrictStr]) -> dict[str, object]:
         """Saved values and last loaded revision marker. No effective camera telemetry."""
         with reader.transaction() as conn:
-            return dict(CaptureSettings(conn, camera_id).read(names), dataset=dataset)
+            return dict(CaptureSettings(conn, camera_id, restricted=True).read(names), dataset=dataset)
 
     @server.tool()
     def prepare_change(expected_revision: StrictInt, patch: dict[str, object]) -> dict[str, object]:
         """Discuss exact changes and advice before saving. Null other_pending means unknown. Saves nothing."""
         with reader.transaction() as conn:
-            return CaptureSettings(conn, camera_id, write=True).prepare(expected_revision, patch)
+            return CaptureSettings(conn, camera_id, write=True, restricted=True, compare=compare).prepare(expected_revision, patch)
 
     @server.tool()
     def prepare_rollback(expected_revision: StrictInt, change_revision: StrictInt,
                          name: StrictStr) -> dict[str, object]:
         """Discuss the selective rollback and advice before saving. Saves nothing."""
         with reader.transaction() as conn:
-            return CaptureSettings(conn, camera_id, write=True).prepare(
+            return CaptureSettings(conn, camera_id, write=True, restricted=True, compare=compare).prepare(
                 expected_revision, {name: None}, undo=change_revision)
 
     if commit is not None:
