@@ -213,7 +213,7 @@ def test_media_routes_enforce_media_auth(admin_env):
     assert r_img.headers.get('X-Content-Type-Options') == 'nosniff'
 
 
-def test_mcp_config_tab_and_request_boundary(admin_env):
+def test_mcp_admin_section_and_request_boundary(admin_env):
     from indi_allsky.mcp_policy import disabled
 
     app = admin_env['app']
@@ -227,13 +227,18 @@ def test_mcp_config_tab_and_request_boundary(admin_env):
     assert _login(client, 'admin', 'AdminPass123!').status_code == 200
     page = client.get('/indi-allsky/config')
     assert page.status_code == 200
-    assert b'id="nav-mcp-tab"' in page.data and page.data.count(b'data-area="') == 7
+    assert b'nav-mcp-tab' not in page.data and b'data-tab-target="nav-mcp"' not in page.data
+    admin = page.data.split(b'id="nav-admin"', 1)[1].split(b'id="nav-filetransfer"', 1)[0]
+    section = admin.split(b'Configuration Management', 1)[1].split(b'Database & Data Expiration Policy', 1)[0]
+    assert b'<details id="nav-mcp"' in section and b' open' not in section.split(b'<summary', 1)[0]
+    assert b'>Disabled</span>' in section.split(b'</summary>', 1)[0]
+    assert section.count(b'data-area="') == 7 and page.data.count(b'id="mcp-enable"') == 1
     assert page.data.count(b'<option value="disabled" selected') == 7
     response = client.post('/indi-allsky/ajax/config', json=dict(data, MCP_REVISION=-1))
     assert response.status_code == 400 and 'stale MCP' in response.json['form_global'][0]
 
     app.config['LOGIN_DISABLED'] = True
-    assert b'id="nav-mcp-tab"' not in client.get('/indi-allsky/config').data
+    assert b'id="nav-mcp"' not in client.get('/indi-allsky/config').data
     assert client.post('/indi-allsky/ajax/config', json=data).status_code == 403
 
 
@@ -273,6 +278,7 @@ def test_mcp_admin_save(admin_env):
     assert saved_policy(db.session) == policy
     again = client.get('/indi-allsky/config')
     assert again.status_code == 200
+    assert b'>Enabled</span>' in again.data.split(b'id="mcp-status"', 1)[1].split(b'</summary>', 1)[0]
     assert again.data.count(b'<option value="read" selected') == 1
     assert again.data.count(b'<option value="write" selected') == 1
 

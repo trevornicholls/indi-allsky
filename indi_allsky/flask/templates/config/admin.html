@@ -22,6 +22,8 @@
             </div>
         </div>
 
+        {% if mcp_policy is defined %}{% include 'config/mcp.html' %}{% endif %}
+
         <!-- Data Retention & Expiration Card -->
         <div class="tw:card tw:bg-base-200 tw:border tw:border-base-300 tw:rounded-[var(--radius-box)] shadow-sm">
             <div class="tw:card-body tw:p-6 tw:flex tw:flex-col tw:gap-4">

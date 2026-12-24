@@ -1,7 +1,10 @@
-<div class="tab-pane fade" id="nav-mcp" role="tabpanel" aria-labelledby="nav-mcp-tab">
-  <div class="tw:card tw:bg-base-200 tw:border tw:border-base-300">
+<details id="nav-mcp" class="tw:collapse tw:collapse-arrow tw:bg-base-200 tw:border tw:border-base-300 tw:rounded-[var(--radius-box)] shadow-sm">
+  <summary class="tw:collapse-title tw:flex tw:items-center tw:gap-3">
+    <span class="tw:text-sm tw:font-bold tw:uppercase tw:tracking-wider tw:text-base-content/80">MCP permissions</span>
+    <span id="mcp-status" aria-live="polite" title="Saved MCP access" class="tw:badge tw:badge-sm {{ 'tw:badge-success' if mcp_policy.ENABLE else 'tw:badge-neutral' }}">{{ 'Enabled' if mcp_policy.ENABLE else 'Disabled' }}</span>
+  </summary>
+  <div class="tw:collapse-content">
     <div class="tw:card-body tw:gap-4">
-      <h2 class="tw:card-title">MCP permissions</h2>
       <label class="tw:flex tw:items-center tw:gap-3">
         <input type="checkbox" class="tw:toggle tw:toggle-primary" id="mcp-enable"
                {% if mcp_policy.ENABLE %}checked{% endif %}>
@@ -87,4 +90,4 @@
       {% endif %}
     </div>
   </div>
-</div>
+</details>
