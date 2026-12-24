@@ -13,7 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..mcp_policy import permits
-from .diagnostics import Diagnostics
+from .diagnostics import CameraChanged, Diagnostics, Reconnect
 
 Limit = Annotated[int, Field(strict=True, ge=1, le=100)]
 Media = Literal["timelapse", "mini_timelapse", "keogram", "startrails", "startrails_video"]
@@ -35,32 +35,48 @@ class DiagnosticServer(MCPServer):
         super().__init__("indi-allsky-diagnostics")
         self._policy_reader = policy_reader
 
-    def _permitted(self, name):
-        if self._policy_reader is None:
-            return False
+    def _policy(self):
         try:
-            return name in self.allowed and permits(
-                self._policy_reader(), self.areas[name], write=name in self.requires_write)
+            return self._policy_reader() if self._policy_reader else None
+        except (Reconnect, CameraChanged):
+            raise
         except Exception:
-            return False
+            return None
+
+    def _permitted(self, name, policy):
+        return name in self.allowed and permits(policy, self.areas[name], write=name in self.requires_write)
 
     async def list_tools(self):
-        return [tool for tool in await super().list_tools() if self._permitted(tool.name)]
+        policy = self._policy()
+        return [tool for tool in await super().list_tools() if self._permitted(tool.name, policy)]
 
     async def call_tool(self, name, arguments, context=None):
-        if not self._permitted(name):
-            raise ToolError("Unknown diagnostic tool")
+        if not self._permitted(name, self._policy()):
+            raise ToolError("ACCESS_DENIED")
         if not isinstance(arguments, dict) or arguments.keys() - self.allowed[name]:
-            raise ToolError("Unsupported diagnostic arguments")
+            raise ToolError("INVALID_ARGUMENTS")
         try:
             result = await super().call_tool(name, arguments, context)
-        except Exception:
-            # Never forward input values, framework, database or configuration errors.
-            pass
-        else:
-            if self._permitted(name):
-                return result
-        raise ToolError("Request refused. Check permissions, revision and reviewed fields.")
+        except Exception as error:
+            # SDK wraps exceptions. Never return framework or user-supplied strings.
+            code = "INVALID_REQUEST"
+            for _ in range(6):
+                if isinstance(error, (Reconnect, CameraChanged)):
+                    code = str(error)
+                    break
+                if type(error).__name__ == "Rejected":
+                    code = {"Permission or revision conflict": "REVISION_CONFLICT",
+                            "Camera changed": "CAMERA_CHANGED",
+                            "Unsupported setting": "FIELD_DENIED",
+                            "Superseded change": "CHANGE_SUPERSEDED"}.get(str(error), "VALIDATION_FAILED")
+                    break
+                if not error.__cause__:
+                    break
+                error = error.__cause__
+            raise ToolError(code) from None
+        if not self._permitted(name, self._policy()):
+            raise ToolError("ACCESS_DENIED")
+        return result
 
     def run(self, transport="stdio", **options):
         if transport != "stdio" or options:
@@ -68,23 +84,24 @@ class DiagnosticServer(MCPServer):
         super().run(transport="stdio")
 
 
-def create_mcp_server(database: Path, camera_id: int, *, policy_reader=None, direct=False) -> MCPServer:
+def create_mcp_server(database: Path, camera_id: int, *, policy_reader=None, direct=False, live=False) -> MCPServer:
     """A trusted host supplies current permissions, never the MCP client."""
     reader = Diagnostics(database, camera_id, direct=direct)
     server = DiagnosticServer(policy_reader)
 
     def response(data, semantics):
-        return dict(source="direct_sqlite" if direct else "static_snapshot",
+        return dict(dataset=("live" if live else "isolated_copy") if direct else "synthetic",
+                    source="direct_sqlite" if direct else "static_snapshot",
                     camera_id=camera_id, queried_at_utc=datetime.now(timezone.utc).isoformat(),
                     freshness="new database read" if direct else "snapshot age unknown",
                     timestamp_semantics=semantics, result=data)
 
     @server.tool()
     def query_image_history(limit: Limit = 20) -> dict[str, object]:
-        """Newest captures first. Exposure in seconds. Local time has no stored offset."""
+        """Newest first. Exposure in seconds. Image jSQM is relative brightness, never mag/arcsec². Local time has no stored offset."""
         rows = reader.history(limit)
         reply = response(rows, "image.createDate is local wall time without UTC offset. "
-                               "For INDI this marks image receipt processing, not shutter opening.")
+                               "INDI processing time. Image jSQM is relative brightness, not calibrated sky magnitude.")
         stamp = rows[0]["timestamp"] if rows else None
         reply["latest_image_local"] = stamp
         reply["latest_image_age_seconds"] = None
@@ -104,13 +121,13 @@ def create_mcp_server(database: Path, camera_id: int, *, policy_reader=None, dir
     @server.tool()
     def audit_dark_library() -> dict[str, object]:
         """Dark records for the selected camera. No file or calibration validation."""
-        return response(reader.darks(), "Read time only. Record age is unknown.")
+        return response(reader.darks(), "Read time only. At most 50 exposure/gain/binning/bit-depth groups. File presence unknown.")
 
     @server.tool()
     def query_media_catalog(media_type: Media, limit: Limit = 20) -> dict[str, object]:
         """Newest generated records. Success is local generation only."""
         return response(reader.media(media_type, limit),
-                        "day_date is the observing date. Generation age is unknown.")
+                        "day_date is the observing date. createDate is local generation record time without offset and can precede file completion. Publication unknown.")
 
     return server
 
@@ -126,6 +143,7 @@ def _offline(event, args):
 def main(*, policy_reader=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--transport", choices=["stdio"], default="stdio")
+    parser.add_argument("--live-data", action="store_true")
     parser.add_argument("--application", action="store_true", help="Use saved policy and read-only WAL projections")
     parser.add_argument("--database", required=True, type=Path)
     parser.add_argument("--camera-id", required=True, type=int)
@@ -136,7 +154,7 @@ def main(*, policy_reader=None):
     try:
         if args.application:
             from .integrated import create_application_server
-            server = create_application_server(args.database, args.camera_id)
+            server = create_application_server(args.database, args.camera_id, live=args.live_data)
         else:
             server = create_mcp_server(args.database, args.camera_id, policy_reader=policy_reader)
     except (OSError, ValueError):

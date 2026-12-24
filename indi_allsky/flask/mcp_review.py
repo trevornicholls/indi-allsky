@@ -1,7 +1,9 @@
 """Authenticated WebUI only. The stdio process has no approval or save endpoint."""
 import time
 from cryptography.fernet import Fernet
-from flask import current_app, jsonify, request, session
+from flask import current_app, g, jsonify, request, session
+from passlib.hash import argon2
+from .misc import check_rate_limit
 from flask_login import current_user, login_fresh
 
 from ..config import IndiAllSkyConfig, app as config_app
@@ -34,12 +36,16 @@ class GuardedConfig(IndiAllSkyConfig):
 def review():
     if not admin(current_user, current_app.config['LOGIN_DISABLED']) or not login_fresh():
         return jsonify(error="Sign in again as administrator"), 403
+    if not getattr(g, "csrf_valid", False):
+        return jsonify(error="CSRF_REQUIRED"), 403
     if not request.content_length or request.content_length > 16384:
         return jsonify(error="Invalid proposal size"), 400
 
+    cfg = None
     pending = session.pop("mcp_review", None)
     try:
         body = request.get_json()
+        password = body.pop("operator_password", None)
         if set(body) != {"action", "proposal"} or body["action"] not in ("preview", "approve"):
             raise Rejected
         proposal = body["proposal"]
@@ -47,10 +53,22 @@ def review():
         actor_id = current_user.id
         if db.engine.dialect.name != "sqlite":
             raise Rejected
+        if approving:
+            if not pending or pending[0] != actor_id or time.time() >= pending[2]:
+                raise Rejected
+            if (not current_app.config.get("LOCAL_AUTH_ENABLE", True)
+                    or not isinstance(password, str) or not 0 < len(password) <= 1024
+                    or not check_rate_limit(f"login:ip:{request.remote_addr or 'unknown'}")
+                    or not check_rate_limit(f"login:user:{current_user.username}")
+                    or not argon2.verify(password, current_user.password)):
+                return jsonify(error="OPERATOR_REQUIRED"), 403
+            verified_hash = current_user.password
         connection = db.session.connection()
         connection.exec_driver_sql("BEGIN IMMEDIATE" if approving else "BEGIN")
         actor = db.session.get(User, actor_id, populate_existing=True)
         if not actor or not admin(actor, current_app.config['LOGIN_DISABLED']):
+            raise Rejected
+        if approving and actor.password != verified_hash:
             raise Rejected
         settings = CaptureSettings(connection.connection.driver_connection,
                                    proposal["camera_id"], write=True)
@@ -73,9 +91,12 @@ def review():
         cfg.expected = expected
         cfg.encrypted = row.encrypted
         cfg.config = apply_patch(cfg.config, patch)
-        saved = cfg.save(actor.username, audit_note(proposal))
-        return jsonify(saved_revision=saved.id, changed=sorted(patch), runtime_applied=False)
+        cfg.save(actor.username, audit_note(proposal))
+        return jsonify(saved_revision=cfg.config_id, changed=sorted(patch), runtime_applied=False)
     except Exception:
+        if cfg is not None and getattr(cfg, "_commit_attempted", False):
+            # Rollback cannot undo a successful COMMIT. Never suggest retry.
+            return jsonify(error="CHECK_SAVED_REVISION", runtime_applied=False), 503
         # No ORM, validation or credential details in a WebUI response.
         return jsonify(error="Review refused. Check permissions, revision and exact diff."), 409
     finally:

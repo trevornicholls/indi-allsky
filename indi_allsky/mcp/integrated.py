@@ -18,7 +18,7 @@ def _authorize(action, table, column, database, source):
         return sqlite3.SQLITE_OK
     allowed = {
         "config": ("id", "data", "createDate", "note", "user_id"),
-        "camera": ("id", "minGain", "maxGain", "minBinning", "maxBinning", "minExposure", "maxExposure"),
+        "camera": ("id", "local", "hidden", "minGain", "maxGain", "minBinning", "maxBinning", "minExposure", "maxExposure"),
         "state": ("key", "value"),
     }
     if (action == sqlite3.SQLITE_READ and database == "main" and not source
@@ -33,7 +33,6 @@ class SettingsReader(Diagnostics):
         # No caller-supplied SQL or JSON paths. Diagnostics retain their own authorizer.
         with closing(self._connect()) as conn:
             conn.set_authorizer(_authorize)
-            conn.execute("BEGIN")
             yield conn
 
     def policy(self):
@@ -41,9 +40,10 @@ class SettingsReader(Diagnostics):
             return policy_row(conn)[1]
 
 
-def create_application_server(database, camera_id):
+def create_application_server(database, camera_id, *, live=False):
+    dataset = "live" if live else "isolated_copy"
     reader = SettingsReader(database, camera_id, direct=True)
-    server = create_mcp_server(database, camera_id, policy_reader=reader.policy, direct=True)
+    server = create_mcp_server(database, camera_id, policy_reader=reader.policy, direct=True, live=live)
     extra = {
         "discover_settings": set(), "read_settings": {"names"},
         "prepare_change": {"expected_revision", "patch"},
@@ -57,13 +57,13 @@ def create_application_server(database, camera_id):
     def discover_settings() -> dict[str, object]:
         """Reviewed Capture settings and saved revision. Writes require WebUI approval."""
         with reader.transaction() as conn:
-            return CaptureSettings(conn, camera_id).describe()
+            return dict(CaptureSettings(conn, camera_id).describe(), dataset=dataset)
 
     @server.tool()
     def read_settings(names: list[StrictStr]) -> dict[str, object]:
         """Saved values and last loaded revision marker. No effective camera telemetry."""
         with reader.transaction() as conn:
-            return CaptureSettings(conn, camera_id).read(names)
+            return dict(CaptureSettings(conn, camera_id).read(names), dataset=dataset)
 
     @server.tool()
     def prepare_change(expected_revision: StrictInt, patch: dict[str, object]) -> dict[str, object]:

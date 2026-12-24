@@ -32,4 +32,4 @@ if os.geteuid()!=65534: raise SystemExit(126)
 sys.path[:0]=[os.getcwd(),sys.argv.pop(1),sys.argv.pop(1)]
 from indi_allsky.mcp.server import main
 main()
-' "$deps" "$site" --application --database "$db" --camera-id 1
+' "$deps" "$site" --application --live-data --database "$db" --camera-id 1

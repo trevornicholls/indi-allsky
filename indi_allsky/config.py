@@ -1,4 +1,6 @@
 import sys
+from copy import deepcopy
+from sqlalchemy.exc import OperationalError
 import os
 import locale
 import time
@@ -952,7 +954,7 @@ class IndiAllSkyConfigBase(object):
 class IndiAllSkyConfig(IndiAllSkyConfigBase):
 
     def __init__(self):
-        self._config = self.base_config.copy()  # populate initial values
+        self._config = deepcopy(self.base_config)  # populate initial values
 
         # fetch latest config
         config_entry = self._getConfigEntry()
@@ -961,7 +963,7 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
         self._config_id = config_entry.id
         self._config_level = config_entry.level
         self._createDate = config_entry.createDate
-        self._config.update(config_entry.data)
+        self._config.update(deepcopy(config_entry.data))
 
         self._config = self._decrypt_passwords()
         self._image_folder = Path('/var/www/html/allsky/images')
@@ -1022,7 +1024,7 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
         else:
             # not catching NoResultFound
             config_entry = IndiAllSkyDbConfigTable.query\
-                .order_by(IndiAllSkyDbConfigTable.createDate.desc())\
+                .order_by(IndiAllSkyDbConfigTable.createDate.desc(), IndiAllSkyDbConfigTable.id.desc())\
                 .limit(1)\
                 .one()
 
@@ -1044,13 +1046,18 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
         )
 
         db.session.add(config_entry)
+        db.session.flush()
+        # Avoid issuing an extra SELECT for an expired object after commit.
+        revision = config_entry.id
+        self._commit_attempted = True
         db.session.commit()
+        self._config_id = revision
 
         return config_entry
 
 
     def _decrypt_passwords(self):
-        config = self.config.copy()
+        config = deepcopy(self.config)
 
         if config['ENCRYPT_PASSWORDS']:
             f_key = Fernet(app.config['PASSWORD_KEY'].encode())
@@ -1236,24 +1243,99 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
         return config
 
 
-    def save(self, username, note):
-        user_entry = IndiAllSkyDbUserTable.query\
-            .filter(IndiAllSkyDbUserTable.username == str(username))\
-            .one()
+    @staticmethod
+    def _locked_latest():
+        # Serialize the head check with the append, including legacy sqlite3
+        # transaction control (a SELECT alone does not start a transaction).
+        conn = db.session.connection()
+        query = IndiAllSkyDbConfigTable.query.populate_existing()
+        if conn.dialect.name == "sqlite":
+            if not conn.connection.driver_connection.in_transaction:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+        else:
+            query = query.with_for_update()
+        head = query.order_by(IndiAllSkyDbConfigTable.id.desc()).first()
+        if head and (head.createDate > datetime.now(timezone.utc).replace(tzinfo=None)
+                     or head.id != query.order_by(IndiAllSkyDbConfigTable.createDate.desc(),
+                                                  IndiAllSkyDbConfigTable.id.desc()).first().id):
+            raise ConfigSaveException("Ambiguous configuration revision")
+        return head
 
+    @classmethod
+    def save_runtime(cls, patch, note):
+        if set(patch) not in ({"CAPTURE_PAUSE"}, {"LOCATION_LATITUDE", "LOCATION_LONGITUDE",
+                                                 "LOCATION_ELEVATION"}):
+            raise ConfigSaveException("Unsupported automatic update")
+        # Keep the daemon's loaded settings separate from the saved revision.
+        try:
+            # Patch only the owned leaves of the locked stored payload. Avoid
+            # re-encrypting secrets, filling defaults or replaying daemon state.
+            head = cls._locked_latest()
+            if not head:
+                raise ConfigSaveException("No current configuration")
+            latest = cls()
+            actor = IndiAllSkyDbUserTable.query.filter_by(username="system").one()
+            return latest._setConfigEntry({**head.data, **patch}, actor, note, head.encrypted)
+        except OperationalError:
+            db.session.rollback()
+            raise ConfigSaveException("Database busy. Check latest revision.") from None
+        except Exception:
+            db.session.rollback()
+            raise
 
-        self._validateConfig()
+    def save(self, username, note, *, policy=None, restoring=False):
+        self._commit_attempted = False
+        try:
+            head = self._locked_latest()
+            if getattr(self, "_config_id", None) != (head.id if head else None):
+                raise ConfigSaveException("Configuration changed. Reopen and review.")
+            user_entry = IndiAllSkyDbUserTable.query.populate_existing().filter_by(
+                username=str(username)).one()
+            if policy is not None:
+                from flask import current_app, g
+                from flask_login import current_user, login_fresh
+                if (not mcp_policy.valid(policy) or not login_fresh()
+                        or not getattr(g, "csrf_valid", False)
+                        or current_user.id != user_entry.id
+                        or not mcp_policy.admin(user_entry, current_app.config["LOGIN_DISABLED"])):
+                    raise ConfigSaveException("Authenticated policy update required")
+                self.config["MCP"] = policy.copy()
+            elif head and "MCP" in head.data:
+                self.config["MCP"] = deepcopy(head.data["MCP"])
+            else:
+                self.config.pop("MCP", None)
+            if restoring and head:
+                self._protect_reviewed(head)
+            self._validateConfig()
+            config, encrypted = self._encryptPasswords()
+            return self._setConfigEntry(config, user_entry, note, encrypted)
+        except OperationalError:
+            db.session.rollback()
+            raise ConfigSaveException("Database busy. Check latest revision.") from None
+        except Exception:
+            db.session.rollback()
+            raise
 
-
-        config, encrypted = self._encryptPasswords()
-
-
-        config_entry = self._setConfigEntry(config, user_entry, note, encrypted)
-
-        self._config_id = config_entry.id
-
-        return config_entry
-
+    def _protect_reviewed(self, head):
+        # An import has no trustworthy base. Reject it if it would undo a
+        # previously approved setting. Never replay permissions from a backup.
+        from .mcp.setting_schema import CAPTURE_FIELDS
+        def get(data, name):
+            for part in name.split("__"):
+                data = data[part]
+            return data
+        rows = IndiAllSkyDbConfigTable.query.filter(IndiAllSkyDbConfigTable.note.like("MCP1 %"))
+        for change in rows:
+            try:
+                parent = db.session.get(IndiAllSkyDbConfigTable, int(change.note.split()[1]))
+                if parent is None:
+                    raise ValueError
+                for key in CAPTURE_FIELDS:
+                    if (get(change.data, key) != get(parent.data, key)
+                            and get(self.config, key) != get(head.data, key)):
+                        raise ConfigSaveException("Restore conflicts with reviewed settings")
+            except (KeyError, TypeError, ValueError, IndexError):
+                raise ConfigSaveException("Cannot verify reviewed settings") from None
 
     def _validateConfig(self):
         skip_keys = [
@@ -1315,7 +1397,7 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
 
 
     def _encryptPasswords(self):
-        config = self.config.copy()
+        config = deepcopy(self.config)
 
         if config['ENCRYPT_PASSWORDS']:
             encrypted = True
@@ -1541,7 +1623,7 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
         locale.setlocale(locale.LC_ALL, '')
 
         # not calling parent constructor
-        self._config = self.base_config.copy()  # populate initial values
+        self._config = deepcopy(self.base_config)  # populate initial values
 
 
     def bootstrap(self, **kwargs):
@@ -1578,7 +1660,7 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
         table.field_names = ['ID', 'Create Date', 'User ID', 'Level', 'Note']
 
         config_list = IndiAllSkyDbConfigTable.query\
-            .order_by(IndiAllSkyDbConfigTable.createDate.desc())
+            .order_by(IndiAllSkyDbConfigTable.createDate.desc(), IndiAllSkyDbConfigTable.id.desc())
 
         for config in config_list:
             table.add_row([config.id, config.createDate, config.user_id, config.level, config.note])
@@ -1591,7 +1673,14 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
             self._load(**kwargs)
 
 
+    def _remember_head(self):
+        try:
+            self._config_id = self._getConfigEntry().id
+        except NoResultFound:
+            self._config_id = None
+
     def _load(self, **kwargs):
+        self._remember_head()
         f_config = kwargs['config']
         force = kwargs['force']
 
@@ -1621,7 +1710,7 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
         self.config.update(c)
 
         logger.info('Loading configuration from file')
-        self.save('system', 'Load config: {0:s}'.format(f_config.name))
+        self.save('system', 'Load config: {0:s}'.format(f_config.name), restoring=True)
 
 
     def update_level(self, **kwargs):
@@ -1638,7 +1727,8 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
             sys.exit(1)
 
 
-        self._config.update(config_entry.data)
+        self._config_id = config_entry.id
+        self._config.update(deepcopy(config_entry.data))
 
         logger.info('Updating config level')
         self.save('system', 'Update config level: {0:s}'.format(__config_level__))
@@ -1657,7 +1747,8 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
             sys.exit(1)
 
 
-        self._config.update(config_entry.data)
+        self._config_id = config_entry.id
+        self._config.update(deepcopy(config_entry.data))
 
         self._config = self._decrypt_passwords()
 
@@ -1709,6 +1800,7 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
 
 
     def _revert(self, **kwargs):
+        self._remember_head()
         revert_id = kwargs['config_id']
 
         try:
@@ -1724,10 +1816,10 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
             sys.exit(1)
 
 
-        self._config.update(revert_entry.data)
+        self._config.update(deepcopy(revert_entry.data))
 
         logger.info('Reverting configuration')
-        self.save('system', 'Revert to config: {0:d}'.format(revert_entry.id))
+        self.save('system', 'Revert to config: {0:d}'.format(revert_entry.id), restoring=True)
 
 
     def dump(self, **kwargs):
@@ -1815,6 +1907,9 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
 
 
         logger.info('Deleting config: %d', delete_entry.id)
+        if self._locked_latest().id == delete_entry.id:
+            db.session.rollback()
+            raise ConfigSaveException("Cannot delete the active revision")
         db.session.delete(delete_entry)
         db.session.commit()
 

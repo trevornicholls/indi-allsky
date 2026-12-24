@@ -34,13 +34,13 @@ def seed(path):
               (1,1,'2026-12-22 23:59:59',NULL,NULL,41,8,1,'/private','SECRET_TOKEN'),
               (2,1,'2026-12-23 00:00:01',0,18.2,54.1,10,2,'/private','SECRET_LOCATION'),
               (3,2,'2026-12-23 00:00:02',88,17,42,4,2,'/other','SECRET_OTHER');
-            CREATE TABLE darkframe(camera_id, active, filename);
-            INSERT INTO darkframe VALUES (1,1,'/hidden'),(1,0,'/hidden'),(2,1,'/other');
+            CREATE TABLE darkframe(camera_id, active, filename, exposure, gain, binmode, bitdepth);
+            INSERT INTO darkframe(camera_id,active,filename) VALUES (1,1,'/hidden'),(1,0,'/hidden'),(2,1,'/other');
         """)
         for table in MEDIA.values():
-            db.execute(f"CREATE TABLE {table}(id, camera_id, dayDate, night, success, frames, filename)")
-            db.execute(f"INSERT INTO {table} VALUES (1,1,'2026-12-22',1,1,241,'/private')")
-            db.execute(f"INSERT INTO {table} VALUES (2,2,'2026-12-23',1,0,0,'/other')")
+            db.execute(f"CREATE TABLE {table}(id, camera_id, dayDate, night, success, frames, filename, createDate)")
+            db.execute(f"INSERT INTO {table} VALUES (1,1,'2026-12-22',1,1,241,'/private','2026-12-23 06:05:00')")
+            db.execute(f"INSERT INTO {table} VALUES (2,2,'2026-12-23',1,0,0,'/other',NULL)")
         db.commit()
 
 
@@ -72,10 +72,10 @@ def test_inventory_and_denials(snapshot):
     for name in ('get_config', 'update_config', 'rollback_config', 'cancel_task',
                  'set_capture_pause', 'backup_database', 'generate_timelapse',
                  'get_system_logs', 'update_orbital_elements', 'query_air_traffic'):
-        with pytest.raises(ToolError, match='Unknown diagnostic tool'):
+        with pytest.raises(ToolError, match='ACCESS_DENIED'):
             asyncio.run(server.call_tool(name, {}))
     for extra in ('camera_id', 'config', 'filename', 'database', 'sql'):
-        with pytest.raises(ToolError, match='Unsupported diagnostic arguments'):
+        with pytest.raises(ToolError, match='INVALID_ARGUMENTS'):
             asyncio.run(server.call_tool('query_image_history', {extra: 2}))
     for transport in ('sse', 'streamable-http'):
         with pytest.raises(ValueError):
@@ -86,20 +86,23 @@ def test_inventory_and_denials(snapshot):
 def test_projections(snapshot):
     server = enabled_server(snapshot, 1)
     reply = call(server, 'query_image_history')
+    assert reply['dataset'] == 'synthetic' and 'relative brightness' in reply['timestamp_semantics']
     assert reply['source'] == 'static_snapshot' and reply['camera_id'] == 1
     assert reply['freshness'] == 'snapshot age unknown' and reply['latest_image_age_seconds'] is None
     assert reply['queried_at_utc'].endswith('+00:00')
     rows = reply['result']
     assert rows == [
-        dict(timestamp='2026-12-23T00:00:01', stars=0, sqm=18.2, adu=54.1, exposure=10, gain=2),
-        dict(timestamp='2026-12-22T23:59:59', stars=None, sqm=None, adu=41, exposure=8, gain=1)]
+        dict(timestamp='2026-12-23T00:00:01', stars=0, jsqm_relative=18.2, adu=54.1, exposure=10, gain=2),
+        dict(timestamp='2026-12-22T23:59:59', stars=None, jsqm_relative=None, adu=41, exposure=8, gain=1)]
     assert call(server, 'query_image_history', limit=1)['result'] == rows[:1]
-    assert call(server, 'audit_dark_library')['result'] == dict(total=2, active=1)
+    assert call(server, 'audit_dark_library')['result'] == dict(total=2, active=1, truncated=False, groups=[dict(
+        exposure_seconds=None, gain=None, binning=None, bits=None, total=2, active=1)])
     for name in MEDIA:
         assert call(server, 'query_media_catalog', media_type=name)['result'] == [
-            dict(day_date='2026-12-22', night=True, success=True, frames=241)]
+            dict(day_date='2026-12-22', night=True, success=True, frames=241, media_type=name,
+                 generation_record_local="2026-12-23T06:05:00", publication="unknown")]
     empty = enabled_server(snapshot, 3)
-    assert call(empty, 'audit_dark_library')['result'] == dict(total=0, active=0)
+    assert call(empty, 'audit_dark_library')['result'] == dict(total=0, active=0, truncated=False, groups=[])
     assert call(empty, 'query_image_history')['result'] == []
 
 
@@ -214,5 +217,5 @@ def test_policy_failure_denies_inventory_and_calls(snapshot):
 
     server = create_mcp_server(snapshot, 1, policy_reader=unavailable)
     assert not asyncio.run(server.list_tools())
-    with pytest.raises(ToolError, match="Unknown diagnostic tool"):
+    with pytest.raises(ToolError, match="ACCESS_DENIED"):
         call(server, 'audit_dark_library')

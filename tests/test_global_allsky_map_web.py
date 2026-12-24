@@ -809,7 +809,10 @@ assert.deepEqual(JSON.parse($('#global-map-status').value),response);
             ns['updateConfigLocation'](parent, 40.125, 15.625, 100, IndiAllSkyDbCameraTable.query.first().id)
         else:
             ns['updateConfigPaused'](parent, True)
-        self.assertTrue(IndiAllSkyDbConfigTable.query.order_by(IndiAllSkyDbConfigTable.id.desc()).first().data['ALLSKYTEAM_MAP']['ENABLE'])
+        latest = IndiAllSkyDbConfigTable.query.order_by(IndiAllSkyDbConfigTable.id.desc()).first().data
+        self.assertFalse(latest['ALLSKYTEAM_MAP']['ENABLE'])
+        self.assertEqual(latest['LOCATION_ELEVATION'] if relocation else latest['CAPTURE_PAUSE'],
+                         100 if relocation else True)
 
     def test_disabled_form_save_survives_actual_parent_stale_writeback(self):
         self.preview()

@@ -1,4 +1,4 @@
-"""Read fixed projections from an a standalone snapshot or an explicitly selected, protected WAL database."""
+"""Read fixed projections from a standalone snapshot or an explicitly selected, protected WAL database."""
 
 from contextlib import closing
 from datetime import date, datetime
@@ -18,8 +18,8 @@ _MEDIA = {
 }
 _COLUMNS = {
     "image": {"id", "camera_id", "createDate", "stars", "sqm", "adu", "exposure", "gain"},
-    "darkframe": {"camera_id", "active"},
-    **{table: {"id", "camera_id", "dayDate", "night", "success", "frames"}
+    "darkframe": {"camera_id", "active", "exposure", "gain", "binmode", "bitdepth"},
+    **{table: {"id", "camera_id", "dayDate", "night", "success", "frames", "createDate"}
        for table in _MEDIA.values()},
 }
 
@@ -53,6 +53,16 @@ def _date(value, kind):
         return None
 
 
+class Reconnect(ToolError):
+    def __init__(self):
+        super().__init__("RECONNECT_REQUIRED")
+
+
+class CameraChanged(ToolError):
+    def __init__(self):
+        super().__init__("CAMERA_CHANGED")
+
+
 class Diagnostics:
     def __init__(self, database: Path, camera_id: int, *, direct=False):
         if not database.is_absolute() or not database.is_file() or database.is_symlink():
@@ -61,8 +71,16 @@ class Diagnostics:
             raise ValueError("Invalid camera")
         self.direct = direct
         self.database = database
-        self._check_storage()
-        self.uri = database.resolve(strict=True).as_uri() + "?mode=ro"
+        self._files = self._check_storage()
+        self.uri = database.as_uri() + "?mode=ro"
+        if not direct:
+            # Only sealed, standalone fixtures. Never create sidecars to inspect one.
+            self.uri += "&immutable=1"
+            if database.stat().st_size > 16 * 1024 * 1024:
+                raise ValueError("Expected small standalone fixture")
+            with closing(sqlite3.connect(self.uri, uri=True)) as snapshot:
+                if snapshot.serialize()[18:20] != b"\x01\x01":
+                    raise ValueError("Expected standalone fixture")
         self.camera_id = camera_id
 
     def _check_storage(self):
@@ -70,25 +88,51 @@ class Diagnostics:
         path = self.database
         if path.resolve(strict=True) != path:
             raise ValueError("Expected canonical database path")
-        with path.open("rb") as handle:
-            header = handle.read(20)
-        if not header.startswith(b"SQLite format 3\x00"):
-            raise ValueError("Invalid SQLite header")
         if not self.direct:
-            if header[18:] != b"\x01\x01":
-                raise ValueError("Expected a standalone SQLite snapshot")
-            return
-        if os.geteuid() == 0 or header[18:] != b"\x02\x02" or os.access(path.parent, os.W_OK):
+            return None
+        if os.geteuid() == 0 or os.access(path.parent, os.W_OK):
             raise ValueError("Restricted WAL reader required")
+        identities = []
         for item in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
             if (item.is_symlink() or not item.is_file() or not os.access(item, os.R_OK)
                     or os.access(item, os.W_OK)):
                 raise ValueError("Read-only WAL and sidecars required")
+            st = item.stat()
+            identities.append((st.st_dev, st.st_ino))
+        return identities
 
     def _connect(self):
-        self._check_storage()
-        db = sqlite3.connect(self.uri, uri=True, timeout=0.25)
-        db.execute("PRAGMA query_only=ON")
+        # Landlock grants are inode-specific. Refuse turnover until a fresh
+        # forced stdio launch resolves all three files again.
+        try:
+            if self._files != self._check_storage():
+                raise Reconnect()
+            db = sqlite3.connect(self.uri, uri=True, timeout=0.25)
+        except (OSError, ValueError, sqlite3.Error):
+            if self.direct:
+                raise Reconnect() from None
+            raise
+        # Only SQLite may open and close the database, including mode checks.
+        try:
+            db.execute("PRAGMA query_only=ON")
+            if self.direct:
+                if db.execute("PRAGMA journal_mode").fetchone() != ("wal",):
+                    raise Reconnect()
+                db.execute("BEGIN")
+                # Use the same read snapshot as the requested projection.
+                row = db.execute("SELECT c.id FROM camera c JOIN state s ON s.value=CAST(c.id AS TEXT) "
+                                 "WHERE s.key='DB_CAMERA_ID' AND c.id=? AND c.local=1 AND c.hidden=0",
+                                 (self.camera_id,)).fetchone()
+                if not row:
+                    raise CameraChanged()
+                if self._files != self._check_storage():
+                    raise Reconnect()
+        except (sqlite3.OperationalError, OSError, ValueError):
+            db.close()
+            raise Reconnect() from None
+        except BaseException:
+            db.close()
+            raise
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA temp_store=MEMORY")
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1_048_576)
@@ -114,21 +158,30 @@ class Diagnostics:
         rows = self._rows(
             "SELECT createDate, stars, sqm, adu, exposure, gain FROM image "
             "WHERE camera_id=? ORDER BY createDate DESC, id DESC LIMIT ?", limit)
-        return [dict(timestamp=_date(ts, datetime), stars=_number(stars), sqm=_number(sqm),
+        return [dict(timestamp=_date(ts, datetime), stars=_number(stars), jsqm_relative=_number(sqm),
                      adu=_number(adu), exposure=_number(exp), gain=_number(gain))
                 for ts, stars, sqm, adu, exp, gain in rows]
 
     def darks(self):
-        total, active = self._rows(
-            "SELECT count(*), sum(CASE WHEN active=1 THEN 1 ELSE 0 END) "
-            "FROM darkframe WHERE camera_id=?")[0]
-        return dict(total=total, active=active or 0)
+        with closing(self._connect()) as db:
+            total, active = db.execute(
+                "SELECT count(*), sum(CASE WHEN active=1 THEN 1 ELSE 0 END) "
+                "FROM darkframe WHERE camera_id=?", (self.camera_id,)).fetchone()
+            rows = db.execute(
+                "SELECT exposure, gain, binmode, bitdepth, count(*), sum(CASE WHEN active=1 THEN 1 ELSE 0 END) "
+                "FROM darkframe WHERE camera_id=? GROUP BY exposure,gain,binmode,bitdepth "
+                "ORDER BY exposure,gain,binmode,bitdepth LIMIT 51", (self.camera_id,)).fetchall()
+        return dict(total=total, active=active or 0, truncated=len(rows) > 50,
+                    groups=[dict(exposure_seconds=_number(e), gain=_number(g), binning=_number(b),
+                                 bits=_number(bits), total=n, active=a)
+                            for e, g, b, bits, n, a in rows[:50]])
 
     def media(self, media_type, limit):
         if media_type not in _MEDIA:
             raise ToolError("Unsupported media type")
         rows = self._rows(
-            f"SELECT dayDate, night, success, frames FROM {_MEDIA[media_type]} "
+            f"SELECT dayDate, night, success, frames, createDate FROM {_MEDIA[media_type]} "
             "WHERE camera_id=? ORDER BY dayDate DESC, id DESC LIMIT ?", limit)
-        return [dict(day_date=_date(day, date), night=_flag(night), success=_flag(ok),
-                     frames=_number(frames)) for day, night, ok, frames in rows]
+        return [dict(media_type=media_type, day_date=_date(day, date), night=_flag(night),
+                     success=_flag(ok), frames=_number(frames), generation_record_local=_date(ts, datetime),
+                     publication="unknown") for day, night, ok, frames, ts in rows]

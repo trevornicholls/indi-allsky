@@ -26,6 +26,8 @@
       <textarea id="mcp-proposal" rows="4" maxlength="12000" class="tw:textarea tw:w-full tw:font-mono"></textarea>
       <button type="button" id="mcp-preview" class="tw:btn">Check proposal</button>
       <pre id="mcp-review" aria-live="polite" class="tw:whitespace-pre-wrap"></pre>
+      <label for="mcp-password">Local administrator password for this approval only. Never paste it into MCP.</label>
+      <input type="password" id="mcp-password" autocomplete="off" disabled>
       <button type="button" id="mcp-approve" class="tw:btn tw:btn-primary" disabled>Approve and save this exact change</button>
       <script>
         (() => {
@@ -33,19 +35,23 @@
           const output = document.getElementById('mcp-review');
           const approve = document.getElementById('mcp-approve');
           const preview = document.getElementById('mcp-preview');
+          const password = document.getElementById('mcp-password');
           let reviewed;
           function reset() {
             reviewed = null;
-            approve.disabled = true;
+            password.value = '';
+            password.disabled = approve.disabled = true;
             output.textContent = '';
           }
           input.oninput = reset;
           function submit(action, proposal) {
+            const body = {action, proposal};
+            if (action === 'approve') body.operator_password = password.value;
             reset();
             input.disabled = preview.disabled = true;
             $.ajax({
               type: 'POST', url: "{{ url_for('indi_allsky.mcp_review') }}",
-              contentType: 'application/json', data: JSON.stringify({action, proposal})
+              dataType: 'json', contentType: 'application/json', data: JSON.stringify(body)
             }).done(result => {
               if (action === 'approve') {
                 output.textContent = 'Saved revision ' + result.saved_revision +
@@ -55,9 +61,11 @@
               }
               reviewed = result.proposal;
               output.textContent = 'Review expires in five minutes.\n' + JSON.stringify(reviewed, null, 2);
-              approve.disabled = false;
-            }).fail(() => {
-              output.textContent = 'Review refused. Check sign-in, permissions and revision.';
+              password.disabled = approve.disabled = false;
+            }).fail(xhr => {
+              output.textContent = action === 'approve' && (!xhr.status || xhr.status === 200 || xhr.status >= 500)
+                ? 'Save outcome uncertain. Check the latest revision before retrying.'
+                : 'Review refused. Check sign-in, permissions and revision.';
             }).always(() => { input.disabled = preview.disabled = false; });
           }
           preview.onclick = () => {

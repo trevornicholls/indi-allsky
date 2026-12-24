@@ -241,6 +241,8 @@ def test_mcp_admin_save(admin_env):
     from indi_allsky.mcp_policy import disabled, saved_policy
 
     app = admin_env['app']
+    db.session.add(IndiAllSkyDbUserTable(username='system', password='!', email='system@example.invalid'))
+    db.session.commit()
     client = app.test_client()
     assert _login(client, 'admin', 'AdminPass123!').status_code == 200
     data = {}
@@ -254,7 +256,12 @@ def test_mcp_admin_save(admin_env):
     policy = dict(disabled(), ENABLE=True, CAPTURE='read', PRESENTATION='write')
     data.update(MCP=policy, MCP_REVISION=admin_env['config_id'], RELOAD_ON_SAVE=False,
                 ALLSKYMAP__ENABLE=False, VARLIB_FOLDER=str(admin_env['tmp_path']), CONFIG_NOTE='Policy fixture')
-    result = client.post('/indi-allsky/ajax/config', json=data)
+    import re
+    app.config['WTF_CSRF_ENABLED'] = True
+    page = client.get('/indi-allsky/config')
+    token = re.search(rb'X-CSRFToken", "([^"]+)"', page.data).group(1).decode()
+    assert client.post('/indi-allsky/ajax/config', json=data).status_code == 400
+    result = client.post('/indi-allsky/ajax/config', json=data, headers={'X-CSRFToken': token})
     assert result.status_code == 200, list(result.json)
     revision = result.json['config_revision']
     assert revision > admin_env['config_id']
@@ -265,3 +272,105 @@ def test_mcp_admin_save(admin_env):
     assert again.status_code == 200
     assert again.data.count(b'<option value="read" selected') == 1
     assert again.data.count(b'<option value="write" selected') == 1
+
+
+    headers = {"X-CSRFToken": token}
+    stale = dict(data)
+    data.update(CONFIG_REVISION=revision, MCP_REVISION=revision, MCP=disabled())
+    revoked = client.post('/indi-allsky/ajax/config', json=data, headers=headers)
+    assert revoked.status_code == 200
+    revision = revoked.json["config_revision"]
+    assert saved_policy(db.session) == disabled()
+    assert client.post('/indi-allsky/ajax/config', json=stale, headers=headers).status_code == 400
+    # Legacy forms and login-disabled ordinary saves cannot bypass the revision
+    # check or change permissions through an omitted section.
+    app.config["LOGIN_DISABLED"] = True
+    assert client.post('/indi-allsky/ajax/config', json=stale, headers=headers).status_code == 403
+    stale.pop("MCP")
+    stale.pop("MCP_REVISION")
+    assert client.post('/indi-allsky/ajax/config', json=stale, headers=headers).status_code == 409
+    stale.pop("CONFIG_REVISION")
+    assert client.post('/indi-allsky/ajax/config', json=stale, headers=headers).status_code == 409
+    stale["CONFIG_REVISION"] = revision
+    assert client.post('/indi-allsky/ajax/config', json=stale, headers=headers).status_code == 200
+    assert saved_policy(db.session) == disabled()
+
+
+def test_concurrent_config_writers(admin_env):
+    """Two file-backed sessions both loaded the same revision before saving."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from indi_allsky.config import IndiAllSkyConfig, ConfigSaveException
+    from indi_allsky.mcp_policy import disabled
+    ready = Barrier(2, timeout=8)
+
+    def save(scale):
+        with admin_env["app"].app_context():
+            cfg = IndiAllSkyConfig()
+            cfg.config["IMAGE_SCALE"] = scale
+            cfg.config["MCP"] = dict(disabled(), ENABLE=True, CAPTURE="write")
+            ready.wait()
+            try:
+                cfg.save("admin", "Ordinary edit")
+            except ConfigSaveException:
+                return None
+            return scale
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(save, (60, 70)))
+    assert results.count(None) == 1
+    db.session.expire_all()
+    assert IndiAllSkyDbConfigTable.query.count() == 2
+    cfg = IndiAllSkyConfig()
+    assert cfg.config["IMAGE_SCALE"] == next(v for v in results if v)
+    assert cfg.config["MCP"] == disabled()
+
+
+def test_independent_operator_approval(admin_env):
+    from copy import deepcopy
+    import re
+
+    from indi_allsky.mcp.proposals import CaptureSettings, audit_note
+    from indi_allsky.mcp_policy import disabled
+    from indi_allsky.flask.misc import reset_rate_limits
+
+    reset_rate_limits()
+    app = admin_env["app"]
+    app.config["WTF_CSRF_ENABLED"] = True
+    row = db.session.get(IndiAllSkyDbConfigTable, admin_env["config_id"])
+    data = deepcopy(row.data)
+    data.update(MCP=dict(disabled(), ENABLE=True, CAPTURE="write"), IMAGE_STACK_COUNT=1)
+    data["CCD_CONFIG"]["EXPOSURE_CLASSNAME"] = "exposure_qhy5lii_c"
+    for mode in ("DAY", "NIGHT", "MOONMODE"):
+        data["CCD_CONFIG"][mode].update(GAIN=1 if mode == "DAY" else 22, BINNING=1)
+    row.data = data
+    db.session.add(IndiAllSkyDbStateTable(key="DB_CAMERA_ID", value=str(admin_env["camera_id"])))
+    db.session.commit()
+    settings = CaptureSettings(db.session.connection().connection.driver_connection,
+                               admin_env["camera_id"], write=True)
+    proposal = settings.prepare(row.id, {"IMAGE_SCALE": 81})
+    client = app.test_client()
+    login = client.get("/indi-allsky/login")
+    token = re.search(rb'X-CSRFToken", "([^"]+)"', login.data).group(1).decode()
+    headers = {"X-CSRFToken": token}
+    result = client.post("/indi-allsky/login", json=dict(USERNAME="admin", NEXT="",
+                         PASSWORD="AdminPass123!", csrf_token=token), headers=headers)
+    assert result.status_code == 200
+    path = "/indi-allsky/ajax/mcp-review"
+    preview = dict(action="preview", proposal=proposal)
+    approve = dict(action="approve", proposal=proposal)
+    assert client.post(path, json=preview, headers=headers).status_code == 200
+    assert client.post(path, json=approve, headers=headers).status_code == 403
+    assert client.post(path, json=preview, headers=headers).status_code == 200
+    approve["operator_password"] = "AdminPass123!"
+    assert client.post(path, json=approve).status_code == 400
+    assert IndiAllSkyDbConfigTable.query.count() == 1
+    response = client.post(path, json=approve, headers=headers)
+    assert response.status_code == 200
+    assert "AdminPass" not in response.get_data(as_text=True)
+    saved = db.session.get(IndiAllSkyDbConfigTable, response.json["saved_revision"])
+    assert saved.note == audit_note(proposal) and saved.data["IMAGE_SCALE"] == 81
+    assert not response.json["runtime_applied"]
+    assert client.post(path, json=approve, headers=headers).status_code == 409
+    app.config["LOGIN_DISABLED"] = True
+    assert client.post(path, json=preview, headers=headers).status_code == 403

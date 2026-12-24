@@ -118,7 +118,7 @@ var camera_id = {{ camera_id }};
 <script>
 const successMessage = $('#success-message');
 
-{% if mcp_policy is defined %}let mcpRevision = {{ config_id | tojson }};{% endif %}
+let mcpRevision = {{ config_id | tojson }};
 const field_names = [
     'csrf_token',
     'CAMERA_INTERFACE',
@@ -933,7 +933,7 @@ $('#form_config').on('submit', function() {
 
 
     // Populate fields object
-    var json_data = {};
+    var json_data = {CONFIG_REVISION: mcpRevision};
     {% if mcp_policy is defined %}
     json_data.MCP_REVISION = mcpRevision;
     json_data.MCP = {ENABLE: document.getElementById('mcp-enable').checked};
@@ -972,7 +972,7 @@ $('#form_config').on('submit', function() {
                 $("#save-button").html(defaultSaveBtnHtml);
             }, 4000);
 
-            {% if mcp_policy is defined %}mcpRevision = rdata.config_revision;{% endif %}
+            mcpRevision = rdata.config_revision;
             successMessage.html(rdata['success-message']);
             successMessage.css({'display' : 'block'});
             setTimeout(function() {

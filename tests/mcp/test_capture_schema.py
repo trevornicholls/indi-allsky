@@ -113,21 +113,34 @@ def test_recorded_bounds_and_camera_drift(encrypted):
 def test_admin_review_and_selective_rollback(encrypted, monkeypatch):
     from indi_allsky.mcp.proposals import CaptureSettings, audit_note
 
-    for key, value in dict(LOGIN_DISABLED=False, WTF_CSRF_ENABLED=False,
+    from passlib.hash import argon2
+    from flask_wtf.csrf import generate_csrf
+    from indi_allsky.flask.misc import reset_rate_limits
+    reset_rate_limits()
+    for key, value in dict(LOGIN_DISABLED=False, WTF_CSRF_ENABLED=True, LOCAL_AUTH_ENABLE=True,
                            SESSION_PROTECTION=None, SESSION_COOKIE_SECURE=False).items():
         monkeypatch.setitem(app.config, key, value)
     with app.app_context():
         db.session.add(User(id=2, username="reviewer", email="admin@example.invalid",
-                            password="!", active=True, staff=True, admin=True))
+                            password=argon2.hash("fixture"), active=True, staff=True, admin=True))
         db.session.commit()
         view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
         change = view.prepare(1, {DAY: 3, "IMAGE_SCALE": 80})
 
     client = app.test_client()
 
-    def send(action, proposal, code=200):
+    with app.test_request_context():
+        from flask import session as flask_session
+        token = generate_csrf()
+        with client.session_transaction() as sess:
+            sess["csrf_token"] = flask_session["csrf_token"]
+
+    def send(action, proposal, code=200, password="fixture"):
+        body = dict(action=action, proposal=proposal)
+        if action == "approve":
+            body["operator_password"] = password
         response = client.post("/indi-allsky/ajax/mcp-review",
-                               json=dict(action=action, proposal=proposal))
+                               json=body, headers={"X-CSRFToken": token})
         assert response.status_code == code
         assert encrypted.encode() not in response.data
         return response.json
@@ -137,7 +150,11 @@ def test_admin_review_and_selective_rollback(encrypted, monkeypatch):
     send("preview", change, 403)
     with client.session_transaction() as session:
         session["_fresh"] = True
+    assert client.post("/indi-allsky/ajax/mcp-review",
+                       json=dict(action="preview", proposal=change)).status_code == 400
     send("approve", change, 409)
+    send("preview", change)
+    send("approve", change, 403, "wrong")
     malformed = deepcopy(change)
     malformed["diff"][DAY]["before"] = True
     send("preview", malformed, 409)
@@ -156,7 +173,16 @@ def test_admin_review_and_selective_rollback(encrypted, monkeypatch):
         view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
         undo = view.prepare(2, {DAY: None}, undo=2)
     send("preview", undo)
-    send("approve", undo)
+    with monkeypatch.context() as scope:
+        original = GuardedConfig.save
+
+        def after_commit(self, *args):
+            original(self, *args)
+            raise RuntimeError("post-commit test")
+
+        scope.setattr(GuardedConfig, "save", after_commit)
+        assert send("approve", undo, 503)["error"] == "CHECK_SAVED_REVISION"
+    send("preview", undo, 409)
     with app.app_context():
         row = db.session.get(Revision, 3)
         assert row.data["CCD_CONFIG"]["DAY"]["GAIN"] == 1
@@ -164,3 +190,54 @@ def test_admin_review_and_selective_rollback(encrypted, monkeypatch):
         assert row.data["ALLSKYMAP"]["API_KEY_E"] == encrypted
         assert row.data["HIDDEN_FUTURE"] == "opaque"
         assert row.note == audit_note(undo)
+
+
+def test_stale_automatic_restore_and_revert(encrypted, monkeypatch):
+    from indi_allsky.config import IndiAllSkyConfig, IndiAllSkyConfigUtil, ConfigSaveException
+    from indi_allsky.mcp.proposals import CaptureSettings, audit_note
+    with app.app_context():
+        stale = IndiAllSkyConfig()
+        assert stale.config["MCP"]["ENABLE"]
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        proposed = view.prepare(1, {"IMAGE_SCALE": 79})
+        current = IndiAllSkyConfig()
+        current.config["IMAGE_SCALE"] = 79
+        current.save("system", audit_note(proposed))
+        # Model the result of the separately exercised admin revocation.
+        row = deepcopy(db.session.get(Revision, 2).data)
+        row["MCP"] = disabled()
+        db.session.add(_revision(row, "Revoke", True))
+        db.session.commit()
+        with pytest.raises(ConfigSaveException, match="changed"):
+            stale.save("system", "Stale ordinary tab")
+        stale.save_runtime({"CAPTURE_PAUSE": True}, "Pause")
+        stale.save_runtime({"LOCATION_LATITUDE": 1, "LOCATION_LONGITUDE": 2,
+                            "LOCATION_ELEVATION": 3}, "Location")
+        saved = IndiAllSkyConfig()
+        assert saved.config["CAPTURE_PAUSE"] and saved.config["LOCATION_ELEVATION"] == 3
+        assert saved.config["IMAGE_SCALE"] == 79 and saved.config["MCP"] == disabled()
+        assert stale.config_id == 1
+        assert db.session.get(Revision, 5).data["ALLSKYMAP"]["API_KEY_E"] == row["ALLSKYMAP"]["API_KEY_E"]
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+        with pytest.raises(ConfigSaveException, match="conflicts"):
+            IndiAllSkyConfigUtil()._revert(config_id=1)
+        saved.config["MCP"] = stale.config["MCP"]
+        saved.save("system", "Upload", restoring=True)
+        assert IndiAllSkyConfig().config["MCP"] == disabled()
+        assert IndiAllSkyConfig().config["IMAGE_SCALE"] == 79
+
+
+@pytest.mark.parametrize("setting,value", [
+    ("CCD_EXPOSURE_MAX", 16), ("CCD_EXPOSURE_MAX", 15.0000001),
+    ("CCD_EXPOSURE_DEF", 0.00000001), ("CCD_EXPOSURE_MIN_DAY", 0.00000001)])
+def test_effective_exposure_ceiling(encrypted, setting, value):
+    from indi_allsky.mcp.proposals import CaptureSettings
+    with app.app_context():
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        with pytest.raises(Rejected):
+            view.prepare(1, {setting: value})
+        db.session.get(Camera, 1).maxExposure = 10
+        db.session.commit()
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        with pytest.raises(Rejected):
+            view.prepare(1, {"CCD_EXPOSURE_MAX": 11})

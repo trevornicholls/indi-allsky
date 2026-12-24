@@ -154,6 +154,7 @@ $('#form_config_restore').on('submit', function() {
     $('#failure-fields').css({'display' : 'none'});
 
     var formData = new FormData();
+    formData.append("CONFIG_REVISION", {{ restore_revision | tojson }});
 
     $("#restore-button").attr("class", "tw:btn tw:btn-sm tw:btn-neutral tw:h-11 tw:px-6 tw:gap-2 tw:font-bold tw:uppercase tw:tracking-wider tw:shadow-sm");
     $("#restore-button").html(

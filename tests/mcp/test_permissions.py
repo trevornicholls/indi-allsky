@@ -123,15 +123,10 @@ def test_native_policy_projection_and_revocation(tmp_path):
             db.session.commit()
             server = create_mcp_server(snap, 1, policy_reader=lambda: policy.saved_policy(db.session))
             assert not names(server)
+            # A generic config save must not install a policy, even with an admin name.
             cfg = IndiAllSkyConfig()
-            cfg.config["MCP"] = policy.submission(
-                dict(MCP=dict(policy.disabled(), ENABLE=True, PRESENTATION="read"),
-                     MCP_REVISION=cfg.config_id), True, cfg.config_id)
-            cfg.save("admin", "Enable only reviewed media reads")
-            assert names(server) == {"query_media_catalog"}
-            assert call(server, "query_media_catalog", media_type="keogram")["result"]
-            cfg.config["MCP"] = policy.disabled()
-            cfg.save("admin", "Revoke")
+            cfg.config["MCP"] = dict(policy.disabled(), ENABLE=True, PRESENTATION="read")
+            cfg.save("admin", "Untrusted import")
             assert not names(server)
             with pytest.raises(ToolError):
                 call(server, "query_media_catalog", media_type="keogram")
@@ -156,8 +151,8 @@ def test_restricted_application_session(tmp_path):
             CREATE TABLE config(id INTEGER PRIMARY KEY, createDate INTEGER, data TEXT);
             CREATE TABLE state(key TEXT, value TEXT);
             INSERT INTO state VALUES ('DB_CAMERA_ID','1'),('CONFIG_ID','1');
-            CREATE TABLE camera(id, minGain,maxGain,minBinning,maxBinning,minExposure,maxExposure);
-            INSERT INTO camera VALUES(1,1,22,1,4,0.000001,3600);
+            CREATE TABLE camera(id, local, hidden, minGain,maxGain,minBinning,maxBinning,minExposure,maxExposure);
+            INSERT INTO camera VALUES(1,1,0,1,22,1,4,0.000001,3600);
         """)
         data = deepcopy(IndiAllSkyConfigBase._base_config)
         data.update(IMAGE_STACK_COUNT=1, HIDDEN="SECRET_FIXTURE")
@@ -183,15 +178,39 @@ def test_restricted_application_session(tmp_path):
         assert "commit_proposal" not in names(server)
         with pytest.raises(ToolError):
             call(server, "read_settings", names=["HIDDEN"])
+        with pytest.raises(ToolError, match="REVISION_CONFLICT"):
+            call(server, "prepare_change", expected_revision=1, patch=args["patch"])
+        assert call(server, "audit_dark_library")["dataset"] == "isolated_copy"
         save(3, ENABLE=True, CAPTURE="read")
         assert "prepare_change" not in names(server)
         with pytest.raises(ToolError):
             call(server, "prepare_change", expected_revision=3, patch=args["patch"])
         assert call(server, "read_settings", names=["IMAGE_SCALE"])["saved_revision"] == 3
+        writer.execute("update state set value='2' where key='DB_CAMERA_ID'")
+        writer.commit()
+        with pytest.raises(ToolError, match="CAMERA_CHANGED"):
+            call(server, "audit_dark_library")
+        writer.execute("update state set value='1' where key='DB_CAMERA_ID'")
+        writer.commit()
         save(4, CAPTURE="write")
         assert not names(server)
         with pytest.raises(ToolError):
             call(server, "read_settings", names=["IMAGE_SCALE"])
+        # Close all users of the old WAL first. Reserve old inodes by
+        # opening a second pair of placeholder files after SQLite closes.
+        tmp_path.chmod(0o700)
+        path.chmod(0o600)
+        writer.close()
+        for i in range(8):
+            (tmp_path / f"reserve-{i}").touch()
+        writer = sqlite3.connect(path)
+        save(5, ENABLE=True, PRESENTATION="read")
+        for item in tmp_path.iterdir():
+            item.chmod(0o400)
+        tmp_path.chmod(0o500)
+        with pytest.raises(ToolError, match="RECONNECT_REQUIRED"):
+            names(server)
+        assert names(create_application_server(path, 1)) == {"query_media_catalog"}
     finally:
         tmp_path.chmod(0o700)
         writer.close()

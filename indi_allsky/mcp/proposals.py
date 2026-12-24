@@ -4,6 +4,7 @@ import json
 import re
 
 from ..mcp_policy import permits
+from ..exposure.qhy5lii_c import limits
 from .capture_schema import CameraBounds
 from .setting_schema import (CAPTURE_FIELDS, Rejected, apply_patch, discover,
                              project, require_fields, validate)
@@ -66,7 +67,9 @@ class CaptureSettings:
         if type(camera_id) is not int or camera_id != self.camera_id:
             raise Rejected("Camera changed")
         row = conn.execute("SELECT minGain,maxGain,minBinning,maxBinning,minExposure,maxExposure "
-                           "FROM camera WHERE id=?", (camera_id,)).fetchone()
+                           "FROM camera WHERE id=? AND local=1 AND hidden=0", (camera_id,)).fetchone()
+        if not row:
+            raise Rejected("Camera changed")
         self.bounds = CameraBounds(*row)
         self.data = _projection(conn, self.revision)
         self.values = project(self.data, self.bounds)
@@ -126,7 +129,16 @@ class CaptureSettings:
             name = next(iter(patch))
             patch = {name: self._inverse(undo, name)}
         clean = validate({**self.values, **patch}, changed=patch, bounds=self.bounds)
-        project(apply_patch(self.data, {key: clean[key] for key in patch}), self.bounds)
+        candidate = apply_patch(self.data, {key: clean[key] for key in patch})
+        for mode in ("day", "night", "moon"):
+            bounds = limits(candidate, mode, self.bounds.min_exposure, self.bounds.max_exposure)
+            minimum = "CCD_EXPOSURE_MIN_DAY" if mode == "day" else "CCD_EXPOSURE_MIN"
+            for key in ("CCD_EXPOSURE_MAX", "CCD_EXPOSURE_DEF", minimum):
+                if key not in patch or (key != "CCD_EXPOSURE_MAX" and patch[key] == 0):
+                    continue
+                if not bounds["lo"] <= patch[key] <= bounds["hi"] or clean[key] == 0:
+                    raise Rejected("Exposure outside effective bounds")
+        project(candidate, self.bounds)
         diff = {key: dict(before=self.values[key], after=clean[key])
                 for key in sorted(patch) if self.values[key] != clean[key]}
         if not diff:

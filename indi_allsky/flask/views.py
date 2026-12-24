@@ -3295,6 +3295,7 @@ class ConfigView(FormView):
             'SATELLITE_TRACK__SAT_LABEL_TEMPLATE'  : self.indi_allsky_config.get('SATELLITE_TRACK', {}).get('SAT_LABEL_TEMPLATE', '{label:s} {alt:0.1f}\u00b0 {dir:s}'),
             'SATELLITE_TRACK__IMAGE_LABEL_TEMPLATE_PREFIX' : self.indi_allsky_config.get('SATELLITE_TRACK', {}).get('IMAGE_LABEL_TEMPLATE_PREFIX', '# xy:-15,200 (Right)\n# anchor:ra (Right Justified)\n# color:200,200,200\nSatellites'),
             'RELOAD_ON_SAVE'                 : False,
+            'CONFIG_REVISION'                : self.indi_allsky_config_id,
             'CONFIG_NOTE'                    : '',
             'ENCRYPT_PASSWORDS'              : self.indi_allsky_config.get('ENCRYPT_PASSWORDS', False),  # do not adjust
         }
@@ -3593,6 +3594,10 @@ class AjaxConfigView(BaseView):
             return jsonify(form_global=['MCP requires an authenticated administrator.']), 403
         except ValueError:
             return jsonify(form_global=['Invalid or stale MCP settings. Reopen Config.']), 400
+
+        expected = request.json.get('CONFIG_REVISION')
+        if type(expected) is not int or expected != self.indi_allsky_config_id:
+            return jsonify(form_global=['Stale configuration. Reopen Config.']), 409
 
         form_config = IndiAllskyConfigForm(data=request.json)
 
@@ -4558,8 +4563,10 @@ class AjaxConfigView(BaseView):
         self.indi_allsky_config['YOUTUBE']['TAGS'] = list(tags_set)
 
 
-        if policy is not None:
-            self.indi_allsky_config['MCP'] = policy
+        if policy == self.indi_allsky_config.get('MCP'):
+            policy = None
+        if config_note.startswith('MCP1 '):
+            return jsonify(form_global=['Reserved revision note']), 400
 
         # save new config
         if not app.config['LOGIN_DISABLED']:
@@ -4575,7 +4582,7 @@ class AjaxConfigView(BaseView):
                 service = GlobalMapService()
                 if service.identifier() is not None:
                     service.suppress_publication()
-            self._indi_allsky_config_obj.save(username, config_note)
+            self._indi_allsky_config_obj.save(username, config_note, policy=policy)
             app.logger.info('Saved new config')
         except (ConfigSaveException, MapError) as e:
             error_data = {
@@ -4614,8 +4621,7 @@ class AjaxConfigView(BaseView):
                 'success-message' : f'Saved new config.{ping_status_msg}',
             }
 
-        if policy is not None:
-            message['config_revision'] = self._indi_allsky_config_obj.config_id
+        message['config_revision'] = self._indi_allsky_config_obj.config_id
         return jsonify(message)
 
 
@@ -11030,6 +11036,7 @@ class ConfigRestoreView(TemplateView):
 
         context['camera_id'] = self.camera.id
 
+        context['restore_revision'] = self.indi_allsky_config_id
         context['form_config_restore'] = IndiAllskyConfigRestoreForm(indi_allsky_config=self.indi_allsky_config)
 
         return context
@@ -11044,6 +11051,8 @@ class AjaxConfigRestoreView(BaseView):
         if not current_user.is_admin:
             return jsonify({}), 400
 
+        if request.form.get("CONFIG_REVISION", type=int) != self.indi_allsky_config_id:
+            return jsonify(form_global=["Stale configuration. Reopen Restore."]), 409
         form_config_restore = IndiAllskyConfigRestoreForm(data=request.form)
 
         if not form_config_restore.validate():
@@ -11114,7 +11123,7 @@ class AjaxConfigRestoreView(BaseView):
         try:
             # replace config
             self._indi_allsky_config_obj.config = config_dict
-            self._indi_allsky_config_obj.save(username, 'Manual config restore from upload')
+            self._indi_allsky_config_obj.save(username, 'Manual config restore from upload', restoring=True)
         except ConfigSaveException as e:
             error_data = {
                 'form_global' : ['Please fix the errors above'],
@@ -11128,7 +11137,7 @@ class AjaxConfigRestoreView(BaseView):
 
         if flush_configs:
             flush_entries = IndiAllSkyDbConfigTable.query\
-                .filter(IndiAllSkyDbConfigTable.id != self._indi_allsky_config_obj.config_id)
+                .filter(IndiAllSkyDbConfigTable.id < self._indi_allsky_config_obj.config_id)
 
             flush_entries.delete()
             db.session.commit()

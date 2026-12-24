@@ -5399,6 +5399,7 @@ class IndiAllskyConfigForm(FlaskForm):
 
     RELOAD_ON_SAVE                   = BooleanField('Reload on Save')
     LOCAL_AUTH_ENABLE                = BooleanField('Enable Local Authentication')
+    CONFIG_REVISION                  = IntegerField('Saved revision')
     CONFIG_NOTE                      = StringField('Config Note')
 
     ADMIN_NETWORKS_FLASK             = TextAreaField('Admin Networks', render_kw={'readonly' : True, 'disabled' : 'disabled'})

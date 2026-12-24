@@ -1663,7 +1663,9 @@ class IndiAllSky(object):
 
         # save new config
         try:
-            self._config_obj.save('system', '*Auto* Location updated')
+            self._config_obj.save_runtime(
+                {k: self.config[k] for k in ("LOCATION_LATITUDE", "LOCATION_LONGITUDE", "LOCATION_ELEVATION")},
+                '*Auto* Location updated')
             logger.info('Wrote new config')
         except ConfigSaveException:
             return
@@ -1695,7 +1697,7 @@ class IndiAllSky(object):
 
         # save new config
         try:
-            self._config_obj.save('system', '*Auto* Pause/Unpause Capture')
+            self._config_obj.save_runtime({'CAPTURE_PAUSE': bool(pause)}, '*Auto* Pause/Unpause Capture')
             logger.info('Wrote new config')
         except ConfigSaveException:
             return
