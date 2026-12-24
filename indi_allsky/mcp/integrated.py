@@ -1,0 +1,82 @@
+"""Application-backed stdio tools. No Flask session, writer or approval authority."""
+from contextlib import closing, contextmanager
+import sqlite3
+
+from pydantic import StrictInt, StrictStr
+
+from .diagnostics import Diagnostics
+from .proposals import CaptureSettings, policy_row
+from .server import create_mcp_server
+
+
+def _authorize(action, table, column, database, source):
+    if action == sqlite3.SQLITE_TRANSACTION and table == "BEGIN":
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_SELECT and not source:
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_FUNCTION and column in ("->", "like") and not source:
+        return sqlite3.SQLITE_OK
+    allowed = {
+        "config": ("id", "data", "createDate", "note", "user_id"),
+        "camera": ("id", "minGain", "maxGain", "minBinning", "maxBinning", "minExposure", "maxExposure"),
+        "state": ("key", "value"),
+    }
+    if (action == sqlite3.SQLITE_READ and database == "main" and not source
+            and column in allowed.get(table, ())):
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+class SettingsReader(Diagnostics):
+    @contextmanager
+    def transaction(self):
+        # No caller-supplied SQL or JSON paths. Diagnostics retain their own authorizer.
+        with closing(self._connect()) as conn:
+            conn.set_authorizer(_authorize)
+            conn.execute("BEGIN")
+            yield conn
+
+    def policy(self):
+        with self.transaction() as conn:
+            return policy_row(conn)[1]
+
+
+def create_application_server(database, camera_id):
+    reader = SettingsReader(database, camera_id, direct=True)
+    server = create_mcp_server(database, camera_id, policy_reader=reader.policy, direct=True)
+    extra = {
+        "discover_settings": set(), "read_settings": {"names"},
+        "prepare_change": {"expected_revision", "patch"},
+        "prepare_rollback": {"expected_revision", "change_revision", "name"},
+    }
+    server.allowed = {**server.allowed, **extra}
+    server.areas = {**server.areas, **dict.fromkeys(extra, "CAPTURE")}
+    server.requires_write = {"prepare_change", "prepare_rollback"}
+
+    @server.tool()
+    def discover_settings() -> dict[str, object]:
+        """Reviewed Capture settings and saved revision. Writes require WebUI approval."""
+        with reader.transaction() as conn:
+            return CaptureSettings(conn, camera_id).describe()
+
+    @server.tool()
+    def read_settings(names: list[StrictStr]) -> dict[str, object]:
+        """Saved values and last loaded revision marker. No effective camera telemetry."""
+        with reader.transaction() as conn:
+            return CaptureSettings(conn, camera_id).read(names)
+
+    @server.tool()
+    def prepare_change(expected_revision: StrictInt, patch: dict[str, object]) -> dict[str, object]:
+        """Return the exact proposal JSON for an admin to review in Config > MCP. Saves nothing."""
+        with reader.transaction() as conn:
+            return CaptureSettings(conn, camera_id, write=True).prepare(expected_revision, patch)
+
+    @server.tool()
+    def prepare_rollback(expected_revision: StrictInt, change_revision: StrictInt,
+                         name: StrictStr) -> dict[str, object]:
+        """Propose undoing one recorded change. Requires fresh WebUI review and approval."""
+        with reader.transaction() as conn:
+            return CaptureSettings(conn, camera_id, write=True).prepare(
+                expected_revision, {name: None}, undo=change_revision)
+
+    return server

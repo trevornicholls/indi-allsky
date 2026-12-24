@@ -1,5 +1,6 @@
-"""INDI Allsky Model Context Protocol (MCP) Server package."""
+"""Load the optional transport SDK only when a server is requested."""
 
-from .server import create_mcp_server
 
-__all__ = ["create_mcp_server"]
+def create_mcp_server(*args, **kwargs):
+    from .server import create_mcp_server as create
+    return create(*args, **kwargs)

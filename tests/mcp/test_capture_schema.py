@@ -108,3 +108,59 @@ def test_recorded_bounds_and_camera_drift(encrypted):
         host.commit(proposal["proposal_id"], 1)
     with app.app_context():
         assert Revision.query.count() == 1
+
+
+def test_admin_review_and_selective_rollback(encrypted, monkeypatch):
+    from indi_allsky.mcp.proposals import CaptureSettings, audit_note
+
+    for key, value in dict(LOGIN_DISABLED=False, WTF_CSRF_ENABLED=False,
+                           SESSION_PROTECTION=None, SESSION_COOKIE_SECURE=False).items():
+        monkeypatch.setitem(app.config, key, value)
+    with app.app_context():
+        db.session.add(User(id=2, username="reviewer", email="admin@example.invalid",
+                            password="!", active=True, staff=True, admin=True))
+        db.session.commit()
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        change = view.prepare(1, {DAY: 3, "IMAGE_SCALE": 80})
+
+    client = app.test_client()
+
+    def send(action, proposal, code=200):
+        response = client.post("/indi-allsky/ajax/mcp-review",
+                               json=dict(action=action, proposal=proposal))
+        assert response.status_code == code
+        assert encrypted.encode() not in response.data
+        return response.json
+
+    with client.session_transaction() as session:
+        session.update(_user_id="2", _fresh=False)
+    send("preview", change, 403)
+    with client.session_transaction() as session:
+        session["_fresh"] = True
+    send("approve", change, 409)
+    malformed = deepcopy(change)
+    malformed["diff"][DAY]["before"] = True
+    send("preview", malformed, 409)
+    browser = deepcopy(change)
+    browser["diff"][DAY].update(before=1, after=3)
+    assert send("preview", browser)["proposal"] == change
+    with client.session_transaction() as session:
+        session["mcp_review"] = session["mcp_review"][:2] + [0]
+    send("approve", browser, 409)
+    send("preview", browser)
+    assert send("approve", browser)["runtime_applied"] is False
+    send("preview", change, 409)
+    with app.app_context():
+        row = db.session.get(Revision, 2)
+        assert row.user_id == 2 and row.note == audit_note(change)
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        undo = view.prepare(2, {DAY: None}, undo=2)
+    send("preview", undo)
+    send("approve", undo)
+    with app.app_context():
+        row = db.session.get(Revision, 3)
+        assert row.data["CCD_CONFIG"]["DAY"]["GAIN"] == 1
+        assert row.data["IMAGE_SCALE"] == 80
+        assert row.data["ALLSKYMAP"]["API_KEY_E"] == encrypted
+        assert row.data["HIDDEN_FUTURE"] == "opaque"
+        assert row.note == audit_note(undo)

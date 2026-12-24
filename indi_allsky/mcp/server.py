@@ -27,6 +27,7 @@ class DiagnosticServer(MCPServer):
         "query_media_catalog": {"media_type", "limit"},
     }
 
+    requires_write = frozenset()
     areas = {"query_image_history": "CAPTURE", "audit_dark_library": "CAPTURE",
              "query_media_catalog": "PRESENTATION"}
 
@@ -38,7 +39,8 @@ class DiagnosticServer(MCPServer):
         if self._policy_reader is None:
             return False
         try:
-            return name in self.allowed and permits(self._policy_reader(), self.areas[name])
+            return name in self.allowed and permits(
+                self._policy_reader(), self.areas[name], write=name in self.requires_write)
         except Exception:
             return False
 
@@ -50,7 +52,15 @@ class DiagnosticServer(MCPServer):
             raise ToolError("Unknown diagnostic tool")
         if not isinstance(arguments, dict) or arguments.keys() - self.allowed[name]:
             raise ToolError("Unsupported diagnostic arguments")
-        return await super().call_tool(name, arguments, context)
+        try:
+            result = await super().call_tool(name, arguments, context)
+        except Exception:
+            # Never forward input values, framework, database or configuration errors.
+            pass
+        else:
+            if self._permitted(name):
+                return result
+        raise ToolError("Request refused. Check permissions, revision and reviewed fields.")
 
     def run(self, transport="stdio", **options):
         if transport != "stdio" or options:
@@ -116,6 +126,7 @@ def _offline(event, args):
 def main(*, policy_reader=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--transport", choices=["stdio"], default="stdio")
+    parser.add_argument("--application", action="store_true", help="Use saved policy and read-only WAL projections")
     parser.add_argument("--database", required=True, type=Path)
     parser.add_argument("--camera-id", required=True, type=int)
     args = parser.parse_args()
@@ -123,7 +134,11 @@ def main(*, policy_reader=None):
         parser.error("Use an unprivileged diagnostic account")
     sys.addaudithook(_offline)
     try:
-        server = create_mcp_server(args.database, args.camera_id, policy_reader=policy_reader)
+        if args.application:
+            from .integrated import create_application_server
+            server = create_application_server(args.database, args.camera_id)
+        else:
+            server = create_mcp_server(args.database, args.camera_id, policy_reader=policy_reader)
     except (OSError, ValueError):
         parser.error("Invalid diagnostic database or camera")
     server.run(transport="stdio")

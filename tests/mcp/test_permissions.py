@@ -28,10 +28,11 @@ def test_admin_render_and_submission():
         assert not policy.admin(SimpleNamespace(**{**vars(user), attr: False}), False)
     defaults = IndiAllSkyConfigBase._base_config["MCP"]
     assert defaults == policy.disabled() and len(policy.AREAS) == 7
-    with app.app_context():
+    with app.test_request_context():
         template = app.jinja_env.get_template("config/mcp.html")
         html = template.render(mcp_policy=defaults, mcp_areas=policy.AREAS, mcp_levels=policy.LEVELS)
         assert html.count("<select ") == 7 and html.count('value="disabled" selected') == 7
+        assert "/ajax/mcp-review" in html
         assert "checked" not in html
         app.jinja_env.get_template("config.html")
     assert policy.submission({}, False, 1) is None
@@ -138,3 +139,59 @@ def test_native_policy_projection_and_revocation(tmp_path):
             db.session.remove()
             for table in reversed(tables):
                 table.drop(db.engine)
+
+
+def test_restricted_application_session(tmp_path):
+    import json
+    import sqlite3
+    from indi_allsky.mcp.integrated import create_application_server
+
+    path = tmp_path / "app.sqlite"
+    seed(path)
+    writer = sqlite3.connect(path)
+    try:
+        assert writer.execute("pragma journal_mode=wal").fetchone()[0] == "wal"
+        writer.executescript("""
+            DROP TABLE config;
+            CREATE TABLE config(id INTEGER PRIMARY KEY, createDate INTEGER, data TEXT);
+            CREATE TABLE state(key TEXT, value TEXT);
+            INSERT INTO state VALUES ('DB_CAMERA_ID','1'),('CONFIG_ID','1');
+            CREATE TABLE camera(id, minGain,maxGain,minBinning,maxBinning,minExposure,maxExposure);
+            INSERT INTO camera VALUES(1,1,22,1,4,0.000001,3600);
+        """)
+        data = deepcopy(IndiAllSkyConfigBase._base_config)
+        data.update(IMAGE_STACK_COUNT=1, HIDDEN="SECRET_FIXTURE")
+        data["CCD_CONFIG"]["EXPOSURE_CLASSNAME"] = "exposure_qhy5lii_c"
+        for mode in ("DAY", "NIGHT", "MOONMODE"):
+            data["CCD_CONFIG"][mode].update(GAIN=1 if mode == "DAY" else 22, BINNING=1)
+
+        def save(revision, **permissions):
+            data["MCP"] = dict(policy.disabled(), **permissions)
+            writer.execute("INSERT INTO config VALUES(?,?,?)", (revision, revision, json.dumps(data)))
+            writer.commit()
+
+        save(1)
+        for item in tmp_path.iterdir():
+            item.chmod(0o400)
+        tmp_path.chmod(0o500)
+        server = create_application_server(path, 1)
+        assert not names(server)
+        save(2, ENABLE=True, CAPTURE="write")
+        assert len(call(server, "discover_settings")["settings"]) == 26
+        args = dict(expected_revision=2, patch={"IMAGE_SCALE": 80})
+        assert set(call(server, "prepare_change", **args)["diff"]) == {"IMAGE_SCALE"}
+        assert "commit_proposal" not in names(server)
+        with pytest.raises(ToolError):
+            call(server, "read_settings", names=["HIDDEN"])
+        save(3, ENABLE=True, CAPTURE="read")
+        assert "prepare_change" not in names(server)
+        with pytest.raises(ToolError):
+            call(server, "prepare_change", expected_revision=3, patch=args["patch"])
+        assert call(server, "read_settings", names=["IMAGE_SCALE"])["saved_revision"] == 3
+        save(4, CAPTURE="write")
+        assert not names(server)
+        with pytest.raises(ToolError):
+            call(server, "read_settings", names=["IMAGE_SCALE"])
+    finally:
+        tmp_path.chmod(0o700)
+        writer.close()

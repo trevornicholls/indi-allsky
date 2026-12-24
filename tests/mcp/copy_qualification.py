@@ -2,41 +2,18 @@
 import asyncio
 from contextlib import contextmanager
 from copy import deepcopy
-import json
 import os
 from pathlib import Path
 
-from cryptography.fernet import Fernet
 from mcp.server.mcpserver.exceptions import ToolError
 
-from indi_allsky.config import IndiAllSkyConfig, app, db
+from indi_allsky.config import app, db
+from indi_allsky.flask.mcp_review import GuardedConfig
+from indi_allsky.mcp.proposals import canonical
 from indi_allsky.flask.models import IndiAllSkyDbCameraTable as Camera
 from indi_allsky.mcp.capture_schema import CameraBounds, MODE_FIELDS
 from indi_allsky.mcp.config_experiment import FixtureWorkspace, Revision, State, create_config_server
 from indi_allsky.mcp.setting_schema import CAPTURE_FIELDS, Rejected, apply_patch, project
-
-
-def canonical(data):
-    return json.dumps(data, sort_keys=True, allow_nan=False)
-
-
-class GuardedConfig(IndiAllSkyConfig):
-    """Stop before the native revision insert if anything else would change."""
-
-    def _setConfigEntry(self, config, user_entry, note, encrypted):
-        # Only synthetic encrypted fixtures have a key. Compare encrypted fields
-        # by content and retain their exact original representation on equality.
-        if encrypted:
-            cipher = Fernet(app.config["PASSWORD_KEY"].encode())
-            for group, fields in self.expected.items():
-                if isinstance(fields, dict):
-                    for key, value in fields.items():
-                        if key.endswith("_E") and value:
-                            if cipher.decrypt(config[group][key].encode()) == cipher.decrypt(value.encode()):
-                                config[group][key] = value
-        if encrypted != self.encrypted or canonical(config) != canonical(self.expected):
-            raise Rejected("Unexpected configuration drift")
-        return super()._setConfigEntry(config, user_entry, note, encrypted)
 
 
 class CopyWorkspace(FixtureWorkspace):

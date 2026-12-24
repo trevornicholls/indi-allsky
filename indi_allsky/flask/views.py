@@ -153,6 +153,13 @@ bp_allsky = Blueprint(
 )
 
 
+@bp_allsky.route('/ajax/mcp-review', methods=['POST'])
+@login_required
+def mcp_review():
+    from .mcp_review import review
+    return review()
+
+
 def _visible_asi676mc_cameras():
     """Return visible local records whose current identity is ASI676MC."""
     visible_cameras = IndiAllSkyDbCameraTable.query\

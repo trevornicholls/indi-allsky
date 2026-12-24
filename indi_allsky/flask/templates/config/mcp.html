@@ -19,6 +19,54 @@
       </div>
       {% endfor %}
       <p>Only reviewed tools and settings are available. Read+Write still requires separate approval for each change or rollback. MCP cannot change these permissions.</p>
+      <hr>
+      <h3 class="tw:font-bold">Review a Capture proposal</h3>
+      <p>Save any pending Config edits first. Paste the proposal JSON here. Approval creates a saved revision only. The running camera is not reloaded.</p>
+      <label for="mcp-proposal">Proposal or selective rollback</label>
+      <textarea id="mcp-proposal" rows="4" maxlength="12000" class="tw:textarea tw:w-full tw:font-mono"></textarea>
+      <button type="button" id="mcp-preview" class="tw:btn">Check proposal</button>
+      <pre id="mcp-review" aria-live="polite" class="tw:whitespace-pre-wrap"></pre>
+      <button type="button" id="mcp-approve" class="tw:btn tw:btn-primary" disabled>Approve and save this exact change</button>
+      <script>
+        (() => {
+          const input = document.getElementById('mcp-proposal');
+          const output = document.getElementById('mcp-review');
+          const approve = document.getElementById('mcp-approve');
+          const preview = document.getElementById('mcp-preview');
+          let reviewed;
+          function reset() {
+            reviewed = null;
+            approve.disabled = true;
+            output.textContent = '';
+          }
+          input.oninput = reset;
+          function submit(action, proposal) {
+            reset();
+            input.disabled = preview.disabled = true;
+            $.ajax({
+              type: 'POST', url: "{{ url_for('indi_allsky.mcp_review') }}",
+              contentType: 'application/json', data: JSON.stringify({action, proposal})
+            }).done(result => {
+              if (action === 'approve') {
+                output.textContent = 'Saved revision ' + result.saved_revision +
+                  '. Camera not reloaded. Reopen Config before making other edits.';
+                document.getElementById('save-button').disabled = true;
+                return;
+              }
+              reviewed = result.proposal;
+              output.textContent = 'Review expires in five minutes.\n' + JSON.stringify(reviewed, null, 2);
+              approve.disabled = false;
+            }).fail(() => {
+              output.textContent = 'Review refused. Check sign-in, permissions and revision.';
+            }).always(() => { input.disabled = preview.disabled = false; });
+          }
+          preview.onclick = () => {
+            try { submit('preview', JSON.parse(input.value)); }
+            catch { reset(); output.textContent = 'Enter valid proposal JSON.'; }
+          };
+          approve.onclick = () => { if (reviewed) submit('approve', reviewed); };
+        })();
+      </script>
     </div>
   </div>
 </div>
