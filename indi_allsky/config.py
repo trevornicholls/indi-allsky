@@ -177,6 +177,7 @@ class IndiAllSkyConfigBase(object):
         "LOCATION_LATITUDE"  : 33.0,
         "LOCATION_LONGITUDE" : -84.0,
         "LOCATION_ELEVATION" : 300,
+        "SMOKE_ENABLE"       : True,
         "CAPTURE_PAUSE"            : False,
         "TIMELAPSE_ENABLE"         : True,
         "TIMELAPSE_SKIP_FRAMES"    : 4,
@@ -707,8 +708,8 @@ class IndiAllSkyConfigBase(object):
             "LONGITUDE_OFFSET"       : 0.0,
             "OFFSET_X"               : 0,
             "OFFSET_Y"               : 0,
-            #"FLIP_NS"                : False,
-            #"FLIP_EW"                : False,
+            "FLIP_H"                : False,
+            "FLIP_V"                : False,
         },
         "CIRCULAR_DISPLAY" : {
             "ENABLE"                 : False,
@@ -1780,6 +1781,8 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
         self._config_id = config_entry.id
         self._config.update(deepcopy(config_entry.data))
 
+        self._config = self._decrypt_passwords()
+
         logger.info('Updating config level')
         self.save('system', 'Update config level: {0:s}'.format(__config_level__))
 
@@ -1868,8 +1871,9 @@ class IndiAllSkyConfigUtil(IndiAllSkyConfig):
 
         self._config.update(deepcopy(revert_entry.data))
 
-        logger.info('Reverting configuration')
         self._config = self._decrypt_passwords()
+
+        logger.info('Reverting configuration')
         self._restore('Revert to config: {0:d}'.format(revert_entry.id), interactive=True)
 
 

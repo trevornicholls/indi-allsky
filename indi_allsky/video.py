@@ -84,6 +84,25 @@ logger = logging.getLogger('indi_allsky')
 
 
 class VideoWorker(Process):
+    # Only actions explicitly queued by IndiAllSky or the Flask views may run.
+    TASK_ACTIONS = {
+        'backupDatabase': (),
+        'expireData': ('camera_id',),
+        'generateAsi676mcCalibration': ('session_id',),
+        'generateKeogramStarTrails': ('timespec', 'night', 'camera_id'),
+        'generateMiniVideo': ('image_id', 'camera_id', 'pre_seconds', 'post_seconds', 'framerate', 'note'),
+        'generatePanoramaMiniVideo': ('image_id', 'camera_id', 'pre_seconds', 'post_seconds', 'framerate', 'note'),
+        'generatePanoramaVideo': ('timespec', 'night', 'camera_id'),
+        'generateVideo': ('timespec', 'night', 'camera_id'),
+        'publishGlobalAllskyMap': ('operation',),
+        'sendAllskyMapPing': (),
+        'systemHealthCheck': (),
+        'updateAuroraData': ('camera_id',),
+        'updateSatelliteTleData': (),
+        'updateSmokeData': ('camera_id',),
+        'uploadAllskyEndOfNight': ('night', 'camera_id'),
+    }
+
 
     thumbnail_keogram_width = 1000
     thumbnail_keogram_height_opt = 350  # if image is taller than width, it is scaled using height instead
@@ -261,6 +280,11 @@ class VideoWorker(Process):
 
 
     def processTask(self, v_dict):
+        """Validate and dispatch one queued video task.
+
+        Invalid task data, missing required arguments, or unknown actions are
+        marked failed before the task enters RUNNING.
+        """
         task_id = v_dict['task_id']
 
         try:
@@ -275,22 +299,49 @@ class VideoWorker(Process):
             return
 
 
-        task.setRunning()
+        if not isinstance(task.data, dict):
+            logger.error('Invalid task data for video task %d', task.id)
+            task.setFailed('Invalid task data: expected an object')
+            return
 
-
-        action = task.data['action']
+        action = task.data.get('action')
         kwargs = task.data.get('kwargs', {})
 
-
-        try:
-            action_method = getattr(self, action)
-        except AttributeError:
-            logger.error('Unknown action: %s', action)
+        if not isinstance(kwargs, dict):
+            logger.error('Invalid arguments for video task %d', task.id)
+            task.setFailed('Invalid task arguments: expected an object')
             return
 
 
-        # perform the action
-        action_method(task, **kwargs)
+        if not isinstance(action, str) or action not in self.TASK_ACTIONS:
+            logger.error('Unknown action: %s', action)
+            task.setFailed('Unknown action: {0}'.format(action))
+            return
+
+
+        action_method = getattr(self, action, None)
+        if not callable(action_method):
+            logger.error('Unknown action: %s', action)
+            task.setFailed('Unknown action: {0}'.format(action))
+            return
+
+
+        missing = [name for name in self.TASK_ACTIONS[action] if name not in kwargs]
+        if missing:
+            message = 'Missing required task arguments: {0}'.format(', '.join(missing))
+            logger.error('Invalid arguments for video task %d: %s', task.id, message)
+            task.setFailed(message)
+            return
+
+
+        task.setRunning()
+
+
+        try:
+            action_method(task, **kwargs)
+        except (KeyError, TypeError, ValueError):
+            logger.exception('Video task %d failed while processing action %s', task.id, action)
+            task.setFailed('Video task failed; check logs')
 
 
     def _loadAsi676mcCalibrationDatabase(self, source_details, progress_callback):
@@ -2307,7 +2358,7 @@ class VideoWorker(Process):
                 sun_civilDawn_date = obs.previous_rising(sun).datetime()
         except ephem.NeverUpError:
             # northern hemisphere
-            sun_civilDawn_date = utcnow + timedelta(years=10)
+            sun_civilDawn_date = utcnow + timedelta(days=3650)
         except ephem.AlwaysUpError:
             # southern hemisphere
             sun_civilDawn_date = utcnow - timedelta(days=1)
@@ -2320,7 +2371,7 @@ class VideoWorker(Process):
             sun_civilTwilight_date = utcnow - timedelta(days=1)
         except ephem.NeverUpError:
             # southern hemisphere
-            sun_civilTwilight_date = utcnow + timedelta(years=10)
+            sun_civilTwilight_date = utcnow + timedelta(days=3650)
 
 
         data = {
@@ -2458,6 +2509,10 @@ class VideoWorker(Process):
 
 
         task.setRunning()
+
+        if not self.config.get('SMOKE_ENABLE', True):
+            task.setSuccess('Smoke data disabled')
+            return
 
         smoke = IndiAllskySmokeUpdate(self.config)
         smoke.update(camera)
@@ -2686,9 +2741,9 @@ class VideoWorker(Process):
 
             try:
                 d.rmdir()
-            except OSError as e:
-                logger.error('Cannot remove folder: %s', str(e))
             except PermissionError as e:
+                logger.error('Cannot remove folder: %s', str(e))
+            except OSError as e:
                 logger.error('Cannot remove folder: %s', str(e))
 
 
@@ -2880,7 +2935,7 @@ class VideoWorker(Process):
             mask_processor.rotate_angle()
 
 
-            # verticle flip
+            # vertical flip
             mask_processor.flip_v()
 
 
