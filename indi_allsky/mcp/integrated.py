@@ -5,7 +5,7 @@ import sqlite3
 from pydantic import StrictInt, StrictStr
 
 from .diagnostics import Diagnostics
-from ..mcp_policy import panel_policy
+from ..mcp_policy import disabled, panel_policy, permits
 from .proposals import CaptureSettings, policy_row
 from .reference import explain
 from .server import create_mcp_server
@@ -42,37 +42,61 @@ class SettingsReader(Diagnostics):
             return panel_policy(policy_row(conn)[1])
 
 
-def create_application_server(database, camera_id, *, live=False, commit=None, compare=None):
+def _read_tools(database, camera_id, *, live, read_only):
     dataset = "live" if live else "isolated_copy"
     reader = SettingsReader(database, camera_id, direct=True)
-    server = create_mcp_server(database, camera_id, policy_reader=reader.policy, direct=True, live=live)
+
+    def current_policy():
+        policy = reader.policy()
+        if not read_only:
+            return policy
+        ceiling = disabled()
+        ceiling["ENABLE"] = policy["ENABLE"]
+        for area in ("CAPTURE", "PRESENTATION"):
+            if permits(policy, area):
+                ceiling[area] = "read"
+        return ceiling
+
+    server = create_mcp_server(database, camera_id, policy_reader=current_policy, direct=True, live=live)
     extra = {
         "discover_settings": set(), "explain_setting": {"name"}, "read_settings": {"names"},
-        "prepare_change": {"expected_revision", "patch"},
-        "prepare_rollback": {"expected_revision", "change_revision", "name"},
     }
     server.allowed = {**server.allowed, **extra}
     server.areas = {**server.areas, **dict.fromkeys(extra, "CAPTURE")}
-    server.requires_write = {"prepare_change", "prepare_rollback"}
 
     @server.tool()
     def discover_settings() -> dict[str, object]:
-        """Reviewed Capture settings and saved revision. Only direct grants offer commit_proposal."""
+        """Reviewed Capture settings and saved revision."""
         with reader.transaction() as conn:
-            return dict(CaptureSettings(conn, camera_id, restricted=True).describe(), dataset=dataset)
+            return dict(CaptureSettings(conn, camera_id, restricted=True, read_only=read_only).describe(), dataset=dataset)
 
     @server.tool()
     def explain_setting(name: StrictStr) -> dict[str, object]:
         """One reviewed Capture field. Offline reference only. Null entry means no matched excerpt."""
         with reader.transaction() as conn:
-            settings = CaptureSettings(conn, camera_id, restricted=True)
+            settings = CaptureSettings(conn, camera_id, restricted=True, read_only=read_only)
             return dict(explain(name, settings), camera_id=camera_id, dataset=dataset)
 
     @server.tool()
     def read_settings(names: list[StrictStr]) -> dict[str, object]:
         """Saved values and last loaded revision marker. No effective camera telemetry."""
         with reader.transaction() as conn:
-            return dict(CaptureSettings(conn, camera_id, restricted=True).read(names), dataset=dataset)
+            return dict(CaptureSettings(conn, camera_id, restricted=True, read_only=read_only).read(names), dataset=dataset)
+
+    return server, reader
+
+
+def create_gateway_tools(database, camera_id, *, live=False):
+    server, _ = _read_tools(database, camera_id, live=live, read_only=True)
+    return server
+
+
+def create_application_server(database, camera_id, *, live=False, commit=None, compare=None):
+    server, reader = _read_tools(database, camera_id, live=live, read_only=False)
+    server.allowed.update(prepare_change={"expected_revision", "patch"},
+                          prepare_rollback={"expected_revision", "change_revision", "name"})
+    server.requires_write = {"prepare_change", "prepare_rollback"}
+    server.areas.update(dict.fromkeys(server.requires_write, "CAPTURE"))
 
     @server.tool()
     def prepare_change(expected_revision: StrictInt, patch: dict[str, object]) -> dict[str, object]:
