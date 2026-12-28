@@ -69,7 +69,7 @@ def _preview(request):
         db.session.rollback()
 
 
-def _save(proposal):
+def _save(proposal, client="allsky-mcp"):
     cfg = None
     try:
         if (current_app.config.get("LOGIN_DISABLED", True) or db.engine.dialect.name != "sqlite"
@@ -88,7 +88,7 @@ def _save(proposal):
         proposal = settings.verify(proposal)
         advice = proposal["advice"]
         cfg = GuardedConfig()
-        cfg.store(proposal, "system", client=True)
+        cfg.store(proposal, "system", client=client)
         return dict(saved_revision=cfg.config_id, runtime_applied=False,
                     advice_changed=preview != advice, **advice)
     except Exception:
@@ -104,7 +104,15 @@ def handle(sock):
     result = {"error": "ACCESS_DENIED"}
     _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
                                                    struct.calcsize("3i")))
-    if uid != 0 and uid == pwd.getpwnam("allsky-mcp").pw_uid:
+    client = None
+    for account in ("allsky-mcp", "indi-mcp-ro"):
+        try:
+            if uid != 0 and uid == pwd.getpwnam(account).pw_uid:
+                client = account
+                break
+        except KeyError:
+            continue
+    if client:
         with sock.makefile("rb") as stream:
             body = stream.read(LIMIT + 1)
         if len(body) <= LIMIT:
@@ -117,7 +125,7 @@ def handle(sock):
                     if isinstance(proposal, dict) and "compare_revision" in proposal:
                         result = {"other_pending": _preview(proposal)}
                     else:
-                        result = _save(proposal)
+                        result = _save(proposal, client)
     sock.sendall(json.dumps(result).encode())
 
 

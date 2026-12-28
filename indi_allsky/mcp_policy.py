@@ -4,7 +4,7 @@ import re
 
 
 # Canonical native audit format. LIKE is case insensitive on SQLite.
-AUDIT_NOTE = re.compile(r"MCP1 ([1-9][0-9]*) (0|[1-9][0-9]*) ([0-9a-f]{64})(?: client=allsky-mcp)?")
+AUDIT_NOTE = re.compile(r"MCP1 ([1-9][0-9]*) (0|[1-9][0-9]*) ([0-9a-f]{64})(?: client=(?:allsky-mcp|indi-mcp-ro))?")
 
 
 def reserved_note(note):
@@ -20,6 +20,7 @@ AREAS = {
     "SHARING": "Public sharing",
     "TRACKING": "Sky object tracking",
 }
+NEW_READ_AREAS = frozenset({"ADMIN", "STORAGE", "TELEMETRY", "SHARING", "TRACKING"})
 LEVELS = {"disabled": "Disabled", "read": "Read", "write": "Read+Write"}
 
 
@@ -28,8 +29,9 @@ def disabled():
 
 
 def valid(policy):
-    return (type(policy) is dict and policy.keys() - {"DIRECT_SAVE"} == disabled().keys()
+    return (type(policy) is dict and policy.keys() - {"DIRECT_SAVE", "AREA_READ_V1"} == disabled().keys()
             and type(policy.get("DIRECT_SAVE", False)) is bool
+            and type(policy.get("AREA_READ_V1", False)) is bool
             and type(policy["ENABLE"]) is bool
             and all(type(policy[a]) is str and policy[a] in LEVELS for a in AREAS))
 
@@ -39,6 +41,8 @@ def permits(policy, area, *, write=False):
         return False
     # Frozen ceiling for the original policy format. New tools alone must
     # never activate dormant grants. Future areas need fresh, versioned consent.
+    if area in NEW_READ_AREAS:
+        return not write and policy.get("AREA_READ_V1") is True and policy[area] == "read"
     if area == "PRESENTATION":
         return not write and policy[area] in ("read", "write")
     if area != "CAPTURE":
@@ -53,6 +57,10 @@ def panel_policy(policy):
         result["ENABLE"] = policy["ENABLE"]
         for area in ("CAPTURE", "PRESENTATION"):
             if policy[area] in ("read", "write"):
+                result[area] = "read"
+        for area in NEW_READ_AREAS:
+            if policy.get("AREA_READ_V1") and policy[area] == "read":
+                result.update(AREA_READ_V1=True)
                 result[area] = "read"
         if policy["CAPTURE"] == "write" and policy.get("DIRECT_SAVE"):
             result.update(CAPTURE="write", DIRECT_SAVE=True)

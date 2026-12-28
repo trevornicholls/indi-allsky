@@ -470,3 +470,43 @@ def test_private_comparison(encrypted, monkeypatch):
         db.session.commit()
         assert _preview(dict(compare_revision=5, loaded_revision=1)) is None
         assert db.session.query(Revision).count() == 5
+
+
+def test_gateway_native_audit_and_rollback(encrypted, monkeypatch):
+    import json
+    import os
+    import socket
+    from types import SimpleNamespace
+    from indi_allsky.flask import mcp_commit
+    from indi_allsky.mcp.proposals import CaptureSettings
+
+    monkeypatch.setitem(app.config, "LOGIN_DISABLED", False)
+    monkeypatch.setitem(app.config, "LOCAL_AUTH_ENABLE", True)
+    monkeypatch.setattr(mcp_commit.pwd, "getpwnam", lambda name: SimpleNamespace(
+        pw_uid=os.getuid() if name == "indi-mcp-ro" else -1))
+
+    def send(proposal):
+        client, peer = socket.socketpair()
+        with client, peer:
+            client.sendall(json.dumps(proposal).encode())
+            client.shutdown(socket.SHUT_WR)
+            mcp_commit.handle(peer)
+            return json.loads(client.recv(4096))
+
+    with app.app_context():
+        row = db.session.get(Revision, 1)
+        original = dict(row.data, MCP=dict(row.data["MCP"], DIRECT_SAVE=True))
+        row.data = original
+        db.session.commit()
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        change = view.prepare(1, {"IMAGE_SCALE": 81})
+    assert send(change)["saved_revision"] == 2
+    assert send(change)["error"] == "REVISION_CONFLICT"
+    with app.app_context():
+        assert db.session.get(Revision, 2).note.endswith(" client=indi-mcp-ro")
+        view = CaptureSettings(db.session.connection().connection.driver_connection, 1, write=True)
+        undo = view.prepare(2, {"IMAGE_SCALE": None}, undo=2)
+    assert send(undo)["runtime_applied"] is False
+    with app.app_context():
+        restored = db.session.get(Revision, 3)
+        assert restored.data == original and restored.note.endswith(" client=indi-mcp-ro")

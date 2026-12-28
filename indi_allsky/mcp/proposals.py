@@ -63,15 +63,15 @@ def audit_note(proposal):
 class CaptureSettings:
     """One request, one consistent read transaction. No configuration cache."""
 
-    def __init__(self, conn, camera_id, *, write=False, restricted=False, compare=None, read_only=False):
+    def __init__(self, conn, camera_id, *, write=False, restricted=False, compare=None):
         self.conn = conn
         self.revision, policy = policy_row(conn)
         self.compare = compare
         if restricted:
             policy = panel_policy(policy)
-        if (read_only and write) or not permits(policy, "CAPTURE", write=write):
+        if not permits(policy, "CAPTURE", write=write):
             raise Rejected("Capture permission denied")
-        self.writable = not read_only and permits(policy, "CAPTURE", write=True)
+        self.writable = permits(policy, "CAPTURE", write=True)
         self.camera_id = _state(conn, "DB_CAMERA_ID")
         if type(camera_id) is not int or camera_id != self.camera_id:
             raise Rejected("Camera changed")

@@ -17,7 +17,7 @@ from .models import IndiAllSkyDbConfigTable as Revision, IndiAllSkyDbUserTable a
 class GuardedConfig(IndiAllSkyConfig):
     """Stop before the native revision insert if anything else would change."""
 
-    def store(self, proposal, actor, *, client=False):
+    def store(self, proposal, actor, *, client=None):
         """Caller holds the write lock and has verified the exact proposal."""
         if self.config_id != proposal["expected_revision"]:
             raise Rejected("Revision conflict")
@@ -28,7 +28,9 @@ class GuardedConfig(IndiAllSkyConfig):
         self.config = apply_patch(self.config, patch)
         note = audit_note(proposal)
         if client:
-            note += " client=allsky-mcp"
+            if client not in ("allsky-mcp", "indi-mcp-ro"):
+                raise Rejected("Invalid peer")
+            note += " client=" + client
         self.save(actor, note)
 
     def _setConfigEntry(self, config, user_entry, note, encrypted):

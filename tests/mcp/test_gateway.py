@@ -8,13 +8,18 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from indi_allsky.config import IndiAllSkyConfigBase
-from indi_allsky.mcp.gateway import READS, gateway
-from indi_allsky.mcp.integrated import create_gateway_tools
+from indi_allsky.mcp.gateway import gateway
+from indi_allsky.mcp.integrated import create_application_server
 from indi_allsky.mcp_policy import disabled
 from tests.mcp.test_server import seed
 
 
-def test_read_ceiling(tmp_path):
+READS = {"discover_settings", "read_settings", "explain_setting", "query_image_history",
+         "audit_dark_library", "query_media_catalog"}
+WRITES = {"prepare_change", "prepare_rollback", "commit_proposal"}
+
+
+def test_application_permissions(tmp_path):
     path = tmp_path / "fixture.sqlite"
     seed(path)
     writer = sqlite3.connect(path)
@@ -40,14 +45,17 @@ def test_read_ceiling(tmp_path):
             writer.execute("INSERT INTO config VALUES(?,?,?)", (rev, rev, json.dumps(data)))
             writer.commit()
 
+        data["ALLSKYMAP"].update(API_KEY="SECRET", MAP_LATITUDE="SECRET", INTERVAL="SECRET")
+        writer.execute("INSERT INTO state VALUES ('GLOBAL_MAP_STATE',?)", (
+            json.dumps(dict(registered=True, last_success=100.25, pending="SECRET")),))
         save(1)
         for item in tmp_path.iterdir():
             item.chmod(0o400)
         tmp_path.chmod(0o500)
-        server = create_gateway_tools(path, 1)
+        server = create_application_server(path, 1, commit=lambda p: dict(mock=True))
         transport = gateway(path)
         assert set(transport._request_handlers) <= {"tools/list", "tools/call", "ping", "server/discover"}
-        assert {t.name for t in server._tool_manager.list_tools()} == READS
+
 
         def names():
             return {t.name for t in asyncio.run(server.list_tools())}
@@ -55,29 +63,56 @@ def test_read_ceiling(tmp_path):
         def call(tool, **args):
             return asyncio.run(server.call_tool(tool, args)).structured_content
 
+        assert names() == READS | WRITES
+        assert sum(f["writable"] for f in call("discover_settings")["settings"].values()) == 23
+        assert call("explain_setting", name="IMAGE_SCALE")["schema"]["writable"]
+        assert call("commit_proposal", proposal={})["mock"]
+        save(2, CAPTURE="read")
         assert names() == READS
-        assert server._policy() == dict(disabled(), ENABLE=True, CAPTURE="read", PRESENTATION="read")
-        assert not any(f["writable"] for f in call("discover_settings")["settings"].values())
-        assert call("explain_setting", name="IMAGE_SCALE")["schema"]["writable"] is False
-        for tool in ("prepare_change", "prepare_rollback", "commit_proposal", "compare", "unknown"):
+        for tool in WRITES | {"compare", "unknown"}:
             with pytest.raises(ToolError, match="ACCESS_DENIED"):
                 call(tool)
-        save(2, CAPTURE="disabled")
+        assert not any(f["writable"] for f in call("discover_settings")["settings"].values())
+        save(3, CAPTURE="disabled")
         assert names() == {"query_media_catalog"}
         for tool in READS - names():
             with pytest.raises(ToolError, match="ACCESS_DENIED"):
                 call(tool)
-        save(3, PRESENTATION="disabled")
-        assert names() == READS - {"query_media_catalog"}
-        with pytest.raises(ToolError, match="ACCESS_DENIED"):
-            call("query_media_catalog", media_type="startrails")
-        save(4, ENABLE=False)
+        save(4, PRESENTATION="disabled")
+        assert names() == (READS | WRITES) - {"query_media_catalog"}
+        areas = ["ADMIN", "STORAGE", "TELEMETRY", "TRACKING", "SHARING"]
+        save(5, **dict.fromkeys(areas, "read"))
+        assert names() == READS | WRITES
+        for i, area in enumerate(areas):
+            tool = "read_" + area.lower() + "_summary"
+            save(i+6, AREA_READ_V1=True, CAPTURE="disabled", PRESENTATION="disabled", **{area: "read"})
+            assert names() == {tool}
+            result = call(tool)
+            assert result["area"] == area and result["writable"] is False
+            assert "SECRET" not in json.dumps(result)
+            if area == "SHARING":
+                assert result["allskyteam_map"]["last_success_unix"] == 100.25
+                assert result["saved"]["ALLSKYMAP.INTERVAL"] is None
+            with pytest.raises(ToolError, match="INVALID_ARGUMENTS"):
+                call(tool, field="API_KEY")
+        save(11, ENABLE=False)
         assert not names()
-        for tool in READS:
+        for tool in READS | WRITES | {"read_sharing_summary"}:
             with pytest.raises(ToolError, match="ACCESS_DENIED"):
                 call(tool)
-        save(5)
-        assert names() == READS
+        save(12)
+        assert names() == READS | WRITES
     finally:
         tmp_path.chmod(0o700)
         writer.close()
+
+
+def test_new_area_consent():
+    from indi_allsky.mcp_policy import NEW_READ_AREAS, panel_policy, submission
+    old = dict(disabled(), ENABLE=True, **dict.fromkeys(NEW_READ_AREAS, "read"))
+    assert panel_policy(old) == dict(disabled(), ENABLE=True)
+    new = dict(old, AREA_READ_V1=True)
+    assert submission(dict(MCP=new, MCP_REVISION=2), True, 2) == new
+    for key in NEW_READ_AREAS:
+        with pytest.raises(ValueError):
+            submission(dict(MCP=dict(new, **{key: "write"}), MCP_REVISION=2), True, 2)

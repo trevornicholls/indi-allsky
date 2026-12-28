@@ -1,4 +1,4 @@
-"""Dedicated Dell gateway stdio process. No application commit or compare client."""
+"""Tools-only stdio transport for the application server."""
 import json
 import logging
 import os
@@ -13,37 +13,36 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 
 from .diagnostics import Reconnect
-from .integrated import create_gateway_tools
-from .server import _offline
+from .commit_client import commit, compare
+from .integrated import create_application_server
+from .server import _application_guard
 
-READS = frozenset({"discover_settings", "read_settings", "explain_setting",
-                   "query_image_history", "audit_dark_library", "query_media_catalog"})
 RECONNECT = "RECONNECT_REQUIRED"
 
 
 def gateway(database, *, live=False):
-    tools = create_gateway_tools(database, 1, live=live)
-    if tools.allowed.keys() != READS or tools.requires_write:
-        raise RuntimeError("Unexpected inventory")
+    tools = create_application_server(database, 1, live=live,
+                                      commit=commit if live else None,
+                                      compare=compare if live else None)
 
     async def listing(ctx, params):
         # DiagnosticServer intersects each listing and both sides of each
         # invocation with fresh policy. Never use an inventory as authority.
         try:
-            return types.ListToolsResult(tools=[t for t in await tools.list_tools() if t.name in READS])
+            return types.ListToolsResult(tools=await tools.list_tools())
         except Reconnect:
             raise MCPError(-32001, RECONNECT) from None
 
     async def call(ctx, params):
-        code = "ACCESS_DENIED"
-        if params.name in READS:
-            try:
-                return await tools.call_tool(params.name, params.arguments or {})
-            except ToolError as exc:
-                code = str(exc) if str(exc) in {
-                    RECONNECT, "CAMERA_CHANGED", "ACCESS_DENIED", "INVALID_ARGUMENTS",
-                    "FIELD_DENIED", "VALIDATION_FAILED",
-                } else "INVALID_REQUEST"
+        try:
+            return await tools.call_tool(params.name, params.arguments or {})
+        except Reconnect:
+            code = RECONNECT
+        except ToolError as exc:
+            code = str(exc) if str(exc) in {
+                RECONNECT, "CAMERA_CHANGED", "ACCESS_DENIED", "INVALID_ARGUMENTS",
+                "FIELD_DENIED", "VALIDATION_FAILED", "CHANGE_SUPERSEDED", "REVISION_CONFLICT",
+            } else "INVALID_REQUEST"
         return types.CallToolResult(is_error=True, content=[types.TextContent(type="text", text=code)])
 
     # The high-level SDK registers prompts, resources and subscriptions even
@@ -80,7 +79,7 @@ def main(database):
     if os.geteuid() == 0:
         raise SystemExit(126)
     logging.disable(logging.CRITICAL)
-    sys.addaudithook(_offline)
+    sys.addaudithook(_application_guard)
     server = gateway(Path(database), live=True)
 
     async def serve():
