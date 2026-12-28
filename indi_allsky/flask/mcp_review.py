@@ -32,6 +32,12 @@ class GuardedConfig(IndiAllSkyConfig):
         self.save(actor, note)
 
     def _setConfigEntry(self, config, user_entry, note, encrypted):
+        # Native saves normalize legacy charts. Capture may not migrate them.
+        from ..charts import migrate_chart_configuration
+        if "CHARTS" in self.expected and canonical(config.get("CHARTS")) == canonical(
+                migrate_chart_configuration(self.expected)):
+            config["CHARTS"] = self.expected["CHARTS"]
+
         # Compare encrypted fields
         # by content and retain their exact original representation on equality.
         if encrypted:

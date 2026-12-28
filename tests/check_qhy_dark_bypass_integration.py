@@ -39,6 +39,9 @@ with tempfile.TemporaryDirectory(prefix='qhy-dark-bypass-') as tmp:
             Array('f',[0]*64),Array('f',[0]*110),Array('i',[0,0]),Array('f',[0]*64)]
     feedback=Queue(); shared=[0,0]
     worker=ImageWorker(1,cfg,Queue(),Queue(),Queue(),*arrays,c_feedback=feedback,c_shared=shared)
+    # Initialize post-fork objects synchronously without starting a worker.
+    with patch('indi_allsky.image.configure_worker_logging'), patch('signal.signal'), patch.object(worker, 'saferun'):
+        worker.run()
     # No upload worker is started. Image worker queues only local synthetic tasks.
     worker.next_save_fits_time=0
     gate=C.FrameGate(cfg,feedback,shared); gate.set_mode('day')

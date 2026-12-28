@@ -5,7 +5,7 @@ import logging
 import math
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 import tempfile
 import time
 import unittest
@@ -14,7 +14,8 @@ import cv2
 import numpy as np
 import psutil
 from astropy.io import fits
-from sqlalchemy import column
+from sqlalchemy import column, func, or_
+from indi_allsky.dark_library import MAX_FRAME_CUT, frame_origin, frame_size_fits, origins_compatible
 from sqlalchemy.sql.expression import true as sa_true
 from indi_allsky import constants
 from indi_allsky.exceptions import CalibrationNotFound
@@ -33,10 +34,14 @@ def calibration_types():
                 ('__cfa_bgr_map', '__cfa_gray_map') for t in n.targets)]
     isolated = ast.ClassDef(name='ImageProcessor', bases=[], keywords=[], body=body, decorator_list=[])
     image = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ImageData')
-    ns = dict(cv2=cv2, numpy=np, math=math, psutil=psutil, time=time, Path=Path, constants=constants,
+    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+               and n.name in ('_calibration_frame_order', '_usable_calibration_frame')]
+    ns = dict(func=func, or_=or_, MAX_FRAME_CUT=MAX_FRAME_CUT, frame_origin=frame_origin,
+              frame_size_fits=frame_size_fits, origins_compatible=origins_compatible,
+              cv2=cv2, numpy=np, math=math, psutil=psutil, time=time, Path=Path, constants=constants,
               logger=logging.getLogger('dark-bypass-test'), qhy_c=C,
               CalibrationNotFound=CalibrationNotFound, sa_true=sa_true)
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[isolated, image], type_ignores=[])),
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[*helpers, isolated, image], type_ignores=[])),
                  str(ROOT/'indi_allsky/processing.py'), 'exec'), ns)
     return ns['ImageProcessor'], ns['ImageData'], ns
 
@@ -55,11 +60,12 @@ class GainOneDarkBypass(unittest.TestCase):
             fits.PrimaryHDU(self.dark).writeto(path)
             self.entries.append(SimpleNamespace(getFilesystemPath=lambda p=path:str(p)))
         for name in ('IndiAllSkyDbDarkFrameTable', 'IndiAllSkyDbBadPixelMapTable'):
-            query = Mock(); query.filter.return_value=query; query.order_by.return_value=query
-            query.first.return_value = self.entries[0]
+            query = MagicMock(); query.filter.return_value=query; query.order_by.return_value=query
+            query.__iter__.return_value = self.entries
             self.ns[name] = SimpleNamespace(query=query, **{n:column(n) for n in
-                ('camera_id','active','bitdepth','binmode','gain','exposure','temp','createDate')})
+                ('camera_id','active','bitdepth','binmode','gain','exposure','temp','createDate','width','height')})
         self.processor = self.Processor()
+        self.processor._light_frame_origin = Mock(return_value=(0, 0))
         self.processor.config=self.config; self.processor.libcamera_raw=False
         self.processor.sensors_temp_av=[-273.15]*64; self.processor.dark_temperature_range=5
         self.processor.max_bit_depth=8; self.processor.focus_mode=False
@@ -80,9 +86,10 @@ class GainOneDarkBypass(unittest.TestCase):
         return image
 
     def assert_no_lookup(self):
+        self.processor._light_frame_origin.assert_not_called()
         for name in ('IndiAllSkyDbDarkFrameTable','IndiAllSkyDbBadPixelMapTable'):
             self.ns[name].query.filter.assert_not_called()
-            self.ns[name].query.first.assert_not_called()
+            self.ns[name].query.__iter__.assert_not_called()
 
     def test_gain_one_has_no_lookup_subtraction_or_longer_fallback(self):
         image=self.image(); original=image.hdulist[0].data.copy()
@@ -114,7 +121,7 @@ class GainOneDarkBypass(unittest.TestCase):
                 self.processor._calibrate(image)
                 np.testing.assert_array_equal(image.hdulist[0].data,cv2.subtract(original,self.dark))
                 self.assertTrue(image.calibrated); self.assertIsNotNone(image.hole_mask)
-        self.assertEqual(self.ns['IndiAllSkyDbDarkFrameTable'].query.first.call_count,4)
+        self.assertEqual(self.ns['IndiAllSkyDbDarkFrameTable'].query.__iter__.call_count,4)
 
     def test_other_camera_strategy_interface_or_missing_identity_do_not_bypass(self):
         cases=[('QHY CCD QHY5LII-M',C.STRATEGY,'indi'),('',C.STRATEGY,'indi'),
@@ -143,20 +150,20 @@ class GainOneDarkBypass(unittest.TestCase):
         self.config['IMAGE_CALIBRATE_BPM']=True
         image=self.image(3.); original=image.hdulist[0].data.copy()
         self.processor._calibrate(image)
-        self.ns['IndiAllSkyDbBadPixelMapTable'].query.first.assert_called_once()
-        self.ns['IndiAllSkyDbDarkFrameTable'].query.first.assert_called_once()
+        self.ns['IndiAllSkyDbBadPixelMapTable'].query.__iter__.assert_called_once()
+        self.ns['IndiAllSkyDbDarkFrameTable'].query.__iter__.assert_called_once()
         np.testing.assert_array_equal(image.hdulist[0].data,cv2.subtract(original,self.dark))
         self.assertTrue(image.calibrated); self.assertTrue(image.hole_mask[8,8])
         self.processor.fix_holes_early()
         self.assertEqual(image.hdulist[0].data[8,8],max(image.hdulist[0].data[6,8],image.hdulist[0].data[8,6]))
 
     def test_legacy_missing_dark_offset_fallback_remains_for_non_bypassed_images(self):
-        query=self.ns['IndiAllSkyDbDarkFrameTable'].query; query.first.return_value=None
+        query=self.ns['IndiAllSkyDbDarkFrameTable'].query; query.__iter__.return_value=[]
         for gain,name in ((3.,'QHY CCD QHY5LII-C'),(1.,'ZWO CCD ASI120MC')):
             image=self.image(gain,name); original=image.hdulist[0].data.copy()
             self.processor._calibrate(image)
             np.testing.assert_array_equal(image.hdulist[0].data,cv2.subtract(original,4))
-        self.assertEqual(query.first.call_count,4)  # Temperature lookup + fallback each.
+        self.assertEqual(query.__iter__.call_count,2)  # One ordered search per image.
 
     def test_colour_name_normalisation_and_database_label_isolation(self):
         image=self.image(name='qhy ccd qhy5l-ii-c'); self.processor._calibrate(image)

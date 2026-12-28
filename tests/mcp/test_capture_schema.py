@@ -71,6 +71,17 @@ def test_encrypted_roundtrip(encrypted):
             assert row.data["ALLSKYMAP"]["API_KEY"] == ""
 
 
+def test_capture_save_preserves_legacy_chart_slots(encrypted):
+    legacy = {"CUSTOM_SLOT_1": "sensor_user_25", "VISIBLE_IDS": ["custom_1"]}
+    with app.app_context():
+        row = Revision.query.one()
+        row.data = {**row.data, "CHARTS": legacy}
+        db.session.commit()
+    qualify()
+    with app.app_context():
+        assert [row.data["CHARTS"] for row in Revision.query.all()] == [legacy] * 3
+
+
 def test_unreviewed_drift_aborts_before_insert(encrypted, monkeypatch):
     original = GuardedConfig._encryptPasswords
 

@@ -12,6 +12,7 @@ os.environ["INDI_ALLSKY_FLASK_CONFIG"] = str(flask_config)
 from multiprocessing import Array,Queue
 from types import SimpleNamespace
 from threading import Event
+from unittest.mock import patch
 import PyIndi
 from indi_allsky.allsky import IndiAllSky  # normal application import order
 from indi_allsky.image import ImageWorker
@@ -25,6 +26,9 @@ cfg['DETECT_MASK']=''
 cfg['VARLIB_FOLDER']=str(root);cfg['IMAGE_FOLDER']=str(root/'images')
 arrays=[Array('f',[0]*64),Array('q',[0]*64),Array('q',[0]*64),Array('i',[1]*64),Array('f',[0]*64),Array('f',[0]*64),Array('i',[0,0]),Array('f',[0]*64)]
 w=ImageWorker(1,cfg,Queue(),Queue(),Queue(),*arrays,c_feedback=Queue(),c_shared=Array('i',[0,0]))
+# Initialize post-fork objects synchronously without starting a worker.
+with patch('indi_allsky.image.configure_worker_logging'), patch('signal.signal'), patch.object(w, 'saferun'):
+    w.run()
 assert isinstance(w.exposure_o,C.Exposure)
 w.image_processor.post_init() # prerequisites required even when SQM is first
 assert w.image_processor._sqm is not None
@@ -32,6 +36,9 @@ print('Real ImageWorker construction, strategy selection and synthetic-mask/SQM 
 legacy=copy.deepcopy(cfg)
 legacy['CCD_CONFIG']['EXPOSURE_CLASSNAME']='exposure_basic'
 legacy_worker=ImageWorker(2,legacy,Queue(),Queue(),Queue(),*arrays)
+# Initialize post-fork objects synchronously without starting a worker.
+with patch('indi_allsky.image.configure_worker_logging'), patch('signal.signal'), patch.object(legacy_worker, 'saferun'):
+    legacy_worker.run()
 assert not isinstance(legacy_worker.exposure_o,C.Exposure)
 assert legacy_worker.c_feedback is None and legacy_worker.c_shared is None
 print('Existing basic strategy constructs without QHY coordination')
