@@ -429,7 +429,7 @@ def test_wiki_bundle(encrypted, monkeypatch):
             label = key.replace("CCD_CONFIG__", "> ").replace("__", " > ")
             assert result["entry"] == rows.get(label)
             assert result["entry"] or result["local_note"]
-            assert result["reference_only"] and set(result["related"]) <= CAPTURE_FIELDS.keys()
+            assert result["reference_only"] and set(result["related"]) <= view.values.keys()
             assert len(json.dumps(result).encode()) < 2048
         monkeypatch.setattr(reference, "__version__", "different")
         info = reference.explain("IMAGE_SCALE", view)

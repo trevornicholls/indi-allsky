@@ -84,20 +84,15 @@
                 <button type="button" class="ai-chip" data-goto="{{ tab }}" title="Open the {{ title }} tab">{{ title }}</button>
                 {% endfor %}
               </span>
-              <span class="ai-muted">{{ {'CAPTURE':'26 reviewed settings · 23 editable · image history and dark counts', 'PRESENTATION':'Generated media summaries only',
-                  'ADMIN':'Backup interval and retention', 'STORAGE':'Transfer and sync switches',
-                  'TELEMETRY':'MQTT and device automation switches', 'SHARING':'Map status and sharing switches',
-                  'TRACKING':'Aircraft and satellite tracking switches'}.get(key, 'Not available') }}</span>
+              <span class="ai-muted">Settings and explanations{% if key == "CAPTURE" %} · image history and dark counts{% elif key == "PRESENTATION" %} · generated media{% elif key == "SHARING" %} · Map status{% endif %}</span>
               {% if legacy %}
               <span class="ai-unsaved" id="mcp-legacy">Previous approval mode retired. Keep Read or choose Read+Write for direct saves, then save.</span>
               {% endif %}
             </div>
             <div class="ai-seg" role="radiogroup" aria-labelledby="lbl-{{ key }}">
               {% for value,text in mcp_levels.items() %}
-              {% set supported = value != 'write' or key == 'CAPTURE' %}
               <label class="ai-opt ai-{{ value }}">
-                <input type="radio" name="mcp-{{ key }}" autocomplete="off" value="{{ value }}"{% if mcp_policy[key] == value %} checked{% endif %}
-                       {% if not supported %}data-unavailable disabled{% endif %}>
+                <input type="radio" name="mcp-{{ key }}" autocomplete="off" value="{{ value }}"{% if mcp_policy[key] == value %} checked{% endif %}>
                 <span>{{ text }}</span>
               </label>
               {% endfor %}
@@ -162,12 +157,10 @@ const aiPermissions = (() => {
             draft[key] = input.value;
             // A new selection is required before formerly unavailable areas can be read.
             if (rows.some(r => !['CAPTURE','PRESENTATION'].includes(r.dataset.area) &&
-                    draft[r.dataset.area] === 'read')) draft.AREA_READ_V1 = true;
+                    draft[r.dataset.area] !== 'disabled') || draft.PRESENTATION === 'write') draft.AREA_READ_V1 = true;
             else delete draft.AREA_READ_V1;
-            if (key === 'CAPTURE') {
-                if (input.value === 'write') draft.DIRECT_SAVE = true;
-                else delete draft.DIRECT_SAVE;
-            }
+            if (rows.some(r => draft[r.dataset.area] === 'write')) draft.DIRECT_SAVE = true;
+            else delete draft.DIRECT_SAVE;
             refresh();
         });
         const tabs = row.dataset.tabs.split(' ').map(id => document.getElementById('nav-' + id + '-tab'));

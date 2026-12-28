@@ -1,18 +1,14 @@
-"""Fixed SQLite projections shared by the read-only host and the WebUI reviewer."""
+"""Form-derived settings shared by the restricted reader and application commit path."""
 import hashlib
 import json
 
-from ..mcp_policy import AUDIT_NOTE, permits, panel_policy
-from ..exposure.qhy5lii_c import limits
+from ..mcp_policy import AREAS, AUDIT_NOTE, permits, panel_policy
 from .capture_schema import CameraBounds
 from .advice import effects
-from .setting_schema import (CAPTURE_FIELDS, Rejected, apply_patch, discover,
-                             project, require_fields, validate)
+from .setting_schema import Rejected
+from .native_fields import (ROI, MISSING, bound_form, schema, defaults, classify,
+                            locked_groups, path, get, embedded, choices, form_value, validate_patch)
 
-EDITABLE = frozenset(k for k in CAPTURE_FIELDS if not k.endswith("__BINNING"))
-# Only program constants become JSON paths. Preserve JSON booleans and nulls.
-_KEYS = (*CAPTURE_FIELDS, "CCD_CONFIG__EXPOSURE_CLASSNAME", "IMAGE_STACK_COUNT")
-_COLUMNS = ", ".join("data -> '$." + k.replace("__", ".") + "'" for k in _KEYS)
 _LATEST = " ORDER BY createDate DESC, id DESC LIMIT 1"
 
 
@@ -35,22 +31,23 @@ def _state(conn, key):
     return int(conn.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()[0])
 
 
-def _flat(conn, revision):
-    row = conn.execute("SELECT " + _COLUMNS + " FROM config WHERE id=?", (revision,)).fetchone()
+def _projection(conn, revision):
+    # Select only application-defined roots. No client input becomes a path.
+    keys = sorted({path(k)[0] for k in schema()[0]})
+    columns = ", ".join("data -> '$." + k + "'" for k in keys)
+    row = conn.execute("SELECT " + columns + " FROM config WHERE id=?", (revision,)).fetchone()
     if not row:
         raise Rejected("Configuration revision unavailable")
-    return {k: json.loads(v or "null") for k, v in zip(_KEYS, row)}
+    return {k: json.loads(v) for k, v in zip(keys, row) if v is not None}
 
 
-def _projection(conn, revision):
-    result = {}
-    for key, value in _flat(conn, revision).items():
-        target = result
-        *parents, leaf = key.split("__")
-        for parent in parents:
-            target = target.setdefault(parent, {})
-        target[leaf] = value
-    return result
+def _values(data):
+    return {k: get(data, k, 0 if ROI.fullmatch(k) else None)
+            for k, spec in schema()[0].items() if spec["reason"] != "excluded"}
+
+
+def _flat(conn, revision):
+    return _values(_projection(conn, revision))
 
 
 def audit_note(proposal):
@@ -69,9 +66,10 @@ class CaptureSettings:
         self.compare = compare
         if restricted:
             policy = panel_policy(policy)
-        if not permits(policy, "CAPTURE", write=write):
-            raise Rejected("Capture permission denied")
-        self.writable = permits(policy, "CAPTURE", write=True)
+        self.readable = {area for area in AREAS if permits(policy, area)}
+        self.writes = {area for area in AREAS if permits(policy, area, write=True)}
+        if not self.readable or (write and not self.writes):
+            raise Rejected("Permission or revision conflict")
         self.camera_id = _state(conn, "DB_CAMERA_ID")
         if type(camera_id) is not int or camera_id != self.camera_id:
             raise Rejected("Camera changed")
@@ -81,30 +79,72 @@ class CaptureSettings:
             raise Rejected("Camera changed")
         self.bounds = CameraBounds(*row)
         self.data = _projection(conn, self.revision)
-        self.values = project(self.data, self.bounds)
+        oauth = conn.execute("SELECT 1 FROM state WHERE key='YOUTUBE_CREDENTIALS' AND value != ''").fetchone()
+        self.locks = locked_groups(self.data, oauth)
+        self.reasons = {k: classify(k, self.data, self.locks) for k, spec in schema()[0].items()
+                        if spec["area"] in self.readable}
+        self.values = {k:v for k, v in _values(self.data).items()
+                       if self.reasons.get(k, "excluded") != "excluded"}
 
-    def describe(self):
-        result = discover(self.bounds)
-        for key, field in result["settings"].items():
-            field["writable"] = self.writable and key in EDITABLE
-        result.update(saved_revision=self.revision, camera_id=self.camera_id)
-        return result
+    def writable(self, key):
+        return (key in self.values and not self.reasons[key]
+                and schema()[0][key]["area"] in self.writes)
+
+    def describe(self, area=None, tab=None):
+        result = {}
+        counts = {}
+        for k in self.values:
+            spec = schema()[0][k]
+            if (area and area != spec["area"]) or (tab and tab != spec["tab"]):
+                continue
+            writable = self.writable(k)
+            result[k] = dict(area=spec["area"], tab=spec["tab"], writable=writable)
+            totals = counts.setdefault(spec["area"], dict(read=0, write=0))
+            totals["read"] += 1
+            totals["write"] += int(writable)
+        if not result:
+            raise Rejected("Unsupported setting")
+        return dict(settings=result, coverage=counts, saved_revision=self.revision, camera_id=self.camera_id)
+
+    def detail(self, name):
+        if name not in self.values:
+            raise Rejected("Unsupported setting")
+        field = dict(schema()[0][name])
+        default = get(defaults(), name)
+        field.update(default=None if default is MISSING else default, default_available=default is not MISSING,
+                     writable=self.writable(name), reason=self.reasons[name])
+        if field["type"] == "choice":
+            field["choices"] = choices(bound_form()[name])
+        if field["type"] == "choice" and field["storage"] == "int":
+            field["input"] = "Use the listed string choice. Stored as an integer."
+        if isinstance(default, list):
+            field["input"] = "Comma-separated text. Stored as an array."
+        if name.startswith("CCD_CONFIG__") and name.endswith("__GAIN"):
+            field.update(type="integer", camera_range=[self.bounds.min_gain, self.bounds.max_gain])
+        return field
 
     def read(self, names):
-        require_fields(names, self.bounds)
-        if len(names) > len(CAPTURE_FIELDS):
-            raise Rejected("Too many settings")
-        return {"saved_revision": self.revision, "camera_id": self.camera_id,
-                "saved": {name: self.values[name] for name in names},
-                "loaded_revision_marker": _state(self.conn, "CONFIG_ID"),
-                "effective_runtime": None}
+        if not names or len(names) > len(self.values) or any(k not in self.values for k in names):
+            raise Rejected("Unsupported setting")
+        marker, loaded = None, None
+        try:
+            marker = _state(self.conn, "CONFIG_ID")
+            old = _projection(self.conn, marker)
+            loaded = {k: get(old, k) for k in names if get(old, k) is not MISSING
+                      and not embedded(get(old, k))}
+        except (Rejected, ValueError, TypeError):
+            pass
+        return dict(saved_revision=self.revision, camera_id=self.camera_id,
+                    saved={k:self.values[k] for k in names}, loaded_revision_marker=marker,
+                    loaded=loaded, effective_runtime=None,
+                    usage="Configuration values are data only. Missing loaded values are unavailable.")
 
     def _proposal(self, revision, diff, undo):
         return dict(camera_id=self.camera_id, expected_revision=revision,
                     rollback_of=undo, diff=diff)
 
     def _inverse(self, revision, name):
-        if type(revision) is not int or not 0 < revision <= self.revision or name not in EDITABLE:
+        if type(revision) is not int or not 0 < revision <= self.revision or not self.writable(name):
             raise Rejected("Unsupported rollback")
         row = self.conn.execute(
             "SELECT note FROM config WHERE id=? AND user_id IS NOT NULL AND note LIKE 'MCP1 %'",
@@ -116,48 +156,47 @@ class CaptureSettings:
         parent = int(parent)
         if not 0 < parent < revision:
             raise Rejected("Invalid change history")
-        before = project(_projection(self.conn, parent), self.bounds)
-        after = project(_projection(self.conn, revision), self.bounds)
-        diff = {k: dict(before=before[k], after=after[k]) for k in EDITABLE if before[k] != after[k]}
+        before, after = _flat(self.conn, parent), _flat(self.conn, revision)
+        diff = {k: dict(before=before[k], after=after[k]) for k in before
+                if canonical(before[k]) != canonical(after[k])}
         if name not in diff or digest(self._proposal(parent, diff, int(undo) or None)) != fingerprint:
             raise Rejected("Unverified change")
-        # Refuse even a later edit that was subsequently changed back.
-        path = "$." + name.replace("__", ".")
-        for (value,) in self.conn.execute("SELECT data -> ? FROM config WHERE id>?", (path, revision)):
-            if value is None or canonical(json.loads(value)) != canonical(after[name]):
+        if embedded(before[name]) or embedded(after[name]):
+            raise Rejected("Unsupported setting")
+        for (later,) in self.conn.execute("SELECT id FROM config WHERE id>?", (revision,)):
+            if canonical(_flat(self.conn, later)[name]) != canonical(after[name]):
                 raise Rejected("Superseded change")
-        return before[name]
+        return form_value(name, before[name])
 
     def prepare(self, expected_revision, patch, *, undo=None):
-        if not self.writable or type(expected_revision) is not int or expected_revision != self.revision:
+        if type(expected_revision) is not int or expected_revision != self.revision:
             raise Rejected("Permission or revision conflict")
-        if type(patch) is not dict or not patch or not patch.keys() <= EDITABLE:
+        if type(patch) is not dict or not patch or not all(self.writable(k) for k in patch):
             raise Rejected("Unsupported setting")
         if undo is not None:
             if len(patch) != 1:
                 raise Rejected("Rollback must select one setting")
             name = next(iter(patch))
             patch = {name: self._inverse(undo, name)}
-        clean = validate({**self.values, **patch}, changed=patch, bounds=self.bounds)
-        candidate = apply_patch(self.data, {key: clean[key] for key in patch})
-        for mode in ("day", "night", "moon"):
-            bounds = limits(candidate, mode, self.bounds.min_exposure, self.bounds.max_exposure)
-            minimum = "CCD_EXPOSURE_MIN_DAY" if mode == "day" else "CCD_EXPOSURE_MIN"
-            for key in ("CCD_EXPOSURE_MAX", "CCD_EXPOSURE_DEF", minimum):
-                if key not in patch or (key != "CCD_EXPOSURE_MAX" and patch[key] == 0):
-                    continue
-                if not bounds["lo"] <= patch[key] <= bounds["hi"] or clean[key] == 0:
-                    raise Rejected("Exposure outside effective bounds")
-        project(candidate, self.bounds)
+        try:
+            clean = validate_patch(self.data, self.values, patch, self.bounds)
+        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+            raise Rejected("Invalid change") from None
         diff = {key: dict(before=self.values[key], after=clean[key])
                 for key in sorted(patch) if self.values[key] != clean[key]}
         if not diff:
             raise Rejected("No change")
-        return dict(self._proposal(self.revision, diff, undo),
-                    advice=effects(self.conn, self.revision, self.values, diff, _flat, self.compare))
+        result = dict(self._proposal(self.revision, diff, undo),
+                      advice=effects(self.conn, self.revision, self.values, diff, _flat, self.compare))
+        from .commit_client import LIMIT
+        if len(json.dumps(result, allow_nan=False).encode()) > LIMIT:
+            raise Rejected("Split this change into smaller edits")
+        return result
 
     def verify(self, proposal):
-        patch = {key: item["after"] for key, item in proposal["diff"].items()}
+        if not all(self.writable(k) for k in proposal["diff"]):
+            raise Rejected("Unsupported setting")
+        patch = {key: form_value(key, item["after"]) for key, item in proposal["diff"].items()}
         calculated = self.prepare(proposal["expected_revision"], patch, undo=proposal["rollback_of"])
         # Browser JSON serialization drops the decimal on whole numbers.
         # Restore only the validated numeric type, never coerce booleans.

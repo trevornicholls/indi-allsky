@@ -21,6 +21,10 @@ def effects(conn, current, values, diff, projection, compare):
     elif loaded and 0 < loaded < current:
         try:
             before = projection(conn, loaded)
+            if "YOUTUBE__TAGS_STR" in values:
+                tags = "YOUTUBE__TAGS_STR"
+                if set(before[tags] or []) == set(values[tags] or []):
+                    before[tags] = values[tags]
             pending = sorted(k for k in values if k not in diff and values[k] != before[k])
             reload_required = any(before[k] != v["after"] for k, v in diff.items())
             if compare:
@@ -35,9 +39,9 @@ def effects(conn, current, values, diff, projection, compare):
         codes.append("OTHERS_PENDING")
     if diff.keys() & {"CCD_EXPOSURE_MAX", "CCD_CONFIG__NIGHT__GAIN"}:
         codes.append("JSQM_SCALE")
-    if diff.keys() & {"IMAGE_SCALE", "IMAGE_FLIP_H", "IMAGE_FLIP_V"}:
+    if diff.keys() & {"IMAGE_SCALE", "IMAGE_FLIP_H", "IMAGE_FLIP_V", "IMAGE_ROTATE", "IMAGE_ROTATE_ANGLE"} or any(k.startswith(("IMAGE_CROP_ROI_", "IMAGE_BORDER__")) for k in diff):
         codes.append("IMAGE_GEOMETRY")
     return dict(loaded_revision_marker=loaded, reload_required=reload_required,
                 comparison="cannot compare" if other is None else "compared",
-                pending_settings=pending, other_pending=other,
+                pending_settings=pending[:32], other_pending=other,
                 warnings=[dict(code=c, message=MESSAGES[c]) for c in codes])

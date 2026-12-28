@@ -5507,6 +5507,12 @@ class IndiAllskyConfigForm(FlaskForm):
     def validate(self):
         result = super(IndiAllskyConfigForm, self).validate()
 
+        result = self.validate_combinations() and result
+        return self.validate_devices() and result
+
+    def validate_combinations(self):
+        """Pure cross-field rules, shared with the offline settings adapter."""
+        result = True
         # exposure checking
         if self.CCD_EXPOSURE_DEF.data > self.CCD_EXPOSURE_MAX.data:
             self.CCD_EXPOSURE_DEF.errors.append('Default exposure cannot be greater than max exposure')
@@ -5692,6 +5698,10 @@ class IndiAllskyConfigForm(FlaskForm):
                     result = False
 
 
+        return result
+
+    def validate_devices(self):
+        result = True
         # focuser
         if self.FOCUSER__CLASSNAME.data:
             if self.FOCUSER__CLASSNAME.data.startswith('blinka_'):

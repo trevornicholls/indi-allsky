@@ -1127,7 +1127,7 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
                 # not catching InvalidToken
                 image_overlay__a_password = f_key.decrypt(image_overlay__a_password_e.encode()).decode()
             else:
-                image_overlay__a_password = config.get('IMAGE_OVERLAY', {}).get('APASSWORD', '')
+                image_overlay__a_password = config.get('IMAGE_OVERLAY', {}).get('A_PASSWORD', '')
 
         else:
             # passwords should not be encrypted
@@ -1278,17 +1278,9 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
 
     def _restore_conflicts(self, head):
         """Only the most recent edit of each incoming change may need approval."""
-        from .mcp.proposals import EDITABLE
-        missing = object()
-
-        def get(data, key):
-            for part in key.split("__"):
-                if not isinstance(data, dict) or part not in data:
-                    return missing
-                data = data[part]
-            return data
-
-        pending = {k for k in EDITABLE if get(self.config, k) != get(head.data, k)}
+        from .mcp.native_fields import get, schema, MISSING as missing
+        pending = {k for k, field in schema()[0].items()
+                   if not field["reason"] and get(self.config, k) != get(head.data, k)}
         conflicts = set()
         if not pending:
             return conflicts
@@ -1332,7 +1324,11 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
         ]
 
 
+        # Native MCP saves independently guard the full unrelated payload.
+        scope = getattr(self, '_changed_paths', None)
         for key in self.config.keys():
+            if scope is not None and not any(item[0] == key for item in scope):
+                continue
             if key in skip_keys:
                 #app.logger.info('Skipping key [%s]', str(key))
                 continue
@@ -1341,6 +1337,8 @@ class IndiAllSkyConfig(IndiAllSkyConfigBase):
             if isinstance(self.config[key], dict):
                 # check 2nd level dict entries
                 for key_l2 in self.config[key].keys():
+                    if scope is not None and (key, key_l2) not in scope:
+                        continue
 
                     if key in [x[0] for x in skip_keys_l2] and key_l2 in [x[1] for x in skip_keys_l2]:
                         #app.logger.info('Skipping key [%s][%s]', str(key), str(key_l2))

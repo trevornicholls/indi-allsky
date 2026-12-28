@@ -11,7 +11,8 @@ from .mcp_review import GuardedConfig, config_app
 from ..mcp.commit_client import LIMIT
 from ..mcp.proposals import CaptureSettings, policy_row
 from ..mcp_policy import direct
-from ..mcp.setting_schema import CAPTURE_FIELDS
+from ..mcp.native_fields import schema, path, classify
+from ..mcp_policy import panel_policy, permits
 
 
 class _ForComparison(GuardedConfig):
@@ -24,15 +25,19 @@ class _ForComparison(GuardedConfig):
     def _getConfigEntry(self):
         return super()._getConfigEntry(self.revision)
 
-    def unreviewed(self):
+    def unreviewed(self, omit):
         data = self.config
         data.pop("MCP", None)
-        for name in CAPTURE_FIELDS:
-            *groups, leaf = name.split("__")
+        for name in omit:
+            parts = path(name)
+            if any(isinstance(k, int) for k in parts):
+                continue
             target = data
-            for group in groups:
-                target = target[group]
-            target.pop(leaf, None)
+            for key in parts[:-1]:
+                target = target.get(key, {})
+            target.pop(parts[-1], None)
+            if name == "IMAGE_FILE_COMPRESSION__JPG":
+                target.pop("jpeg", None)
         tags = data["YOUTUBE"].get("TAGS")
         if isinstance(tags, list):
             data["YOUTUBE"]["TAGS"] = set(tags)
@@ -42,7 +47,11 @@ class _ForComparison(GuardedConfig):
 def _other_pending(current, loaded):
     # Never return decrypted data, key names or exception details.
     try:
-        return _ForComparison(current).unreviewed() != _ForComparison(loaded).unreviewed()
+        a, b = _ForComparison(current), _ForComparison(loaded)
+        policy = panel_policy(a.config.get("MCP"))
+        omit = [k for k, spec in schema()[0].items() if permits(policy, spec["area"])
+                and classify(k, a.config, set()) != "excluded"]
+        return a.unreviewed(omit) != b.unreviewed(omit)
     except Exception:
         return None
 
@@ -83,7 +92,7 @@ def _save(proposal, client="allsky-mcp"):
             return {"error": "ACCESS_DENIED"}
         if proposal["expected_revision"] != revision:
             return {"error": "REVISION_CONFLICT"}
-        settings = CaptureSettings(raw, proposal["camera_id"], write=True, compare=_other_pending)
+        settings = CaptureSettings(raw, proposal["camera_id"], write=True, restricted=True, compare=_other_pending)
         preview = proposal.get("advice")
         proposal = settings.verify(proposal)
         advice = proposal["advice"]

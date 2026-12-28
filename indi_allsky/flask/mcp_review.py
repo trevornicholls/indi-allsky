@@ -9,7 +9,8 @@ from flask_login import current_user, login_fresh
 from ..config import IndiAllSkyConfig, app as config_app
 from ..mcp_policy import admin, direct, saved_policy
 from ..mcp.proposals import CaptureSettings, audit_note, canonical, digest
-from ..mcp.setting_schema import Rejected, apply_patch
+from ..mcp.setting_schema import Rejected
+from ..mcp.native_fields import apply as apply_patch, path
 from . import db
 from .models import IndiAllSkyDbConfigTable as Revision, IndiAllSkyDbUserTable as User
 
@@ -23,6 +24,7 @@ class GuardedConfig(IndiAllSkyConfig):
             raise Rejected("Revision conflict")
         patch = {k: item["after"] for k, item in proposal["diff"].items()}
         row = db.session.get(Revision, self.config_id, populate_existing=True)
+        self._changed_paths = {path(k)[:2] for k in patch}
         self.expected = apply_patch(row.data, patch)
         self.encrypted = row.encrypted
         self.config = apply_patch(self.config, patch)
@@ -44,10 +46,18 @@ class GuardedConfig(IndiAllSkyConfig):
         # by content and retain their exact original representation on equality.
         if encrypted:
             cipher = Fernet(config_app.config["PASSWORD_KEY"].encode())
+            # Mixed historical rows can hold plaintext under encryption mode.
+            # Prove equivalent content before retaining the original columns.
             for group, fields in self.expected.items():
                 if isinstance(fields, dict):
                     for key, value in fields.items():
-                        if key.endswith("_E") and value:
+                        if not key.endswith("_E") or config[group].get(key) == value:
+                            continue
+                        if not value and fields.get(key[:-2]):
+                            if cipher.decrypt(config[group][key].encode()).decode() == fields[key[:-2]]:
+                                config[group][key] = value
+                                config[group][key[:-2]] = fields[key[:-2]]
+                        if value:
                             if cipher.decrypt(config[group][key].encode()) == cipher.decrypt(value.encode()):
                                 config[group][key] = value
         if encrypted != self.encrypted or canonical(config) != canonical(self.expected):

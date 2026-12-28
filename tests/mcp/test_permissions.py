@@ -177,7 +177,7 @@ def test_restricted_application_session(tmp_path):
         server = create_application_server(path, 1, commit=lambda p: calls.append(p) or {"ok": True})
         assert not names(server)
         save(2, ENABLE=True, CAPTURE="write")
-        assert len(call(server, "discover_settings")["settings"]) == 26
+        assert "EXPOSURE_PERIOD" in call(server, "discover_settings")["settings"]
         args = dict(expected_revision=2, patch={"IMAGE_SCALE": 80})
         assert "prepare_change" not in names(server)
         assert not any(f["writable"] for f in call(server, "discover_settings")["settings"].values())
@@ -239,7 +239,7 @@ def test_restricted_application_session(tmp_path):
         tmp_path.chmod(0o500)
         with pytest.raises(ToolError, match="RECONNECT_REQUIRED"):
             names(server)
-        assert names(create_application_server(path, 1)) == {"query_media_catalog"}
+        assert names(create_application_server(path, 1)) == {"query_media_catalog", "discover_settings", "read_settings", "explain_setting"}
     finally:
         tmp_path.chmod(0o700)
         writer.close()

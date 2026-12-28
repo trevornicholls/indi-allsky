@@ -39,37 +39,36 @@ def valid(policy):
 def permits(policy, area, *, write=False):
     if not valid(policy) or not policy["ENABLE"] or area not in AREAS:
         return False
-    # Frozen ceiling for the original policy format. New tools alone must
-    # never activate dormant grants. Future areas need fresh, versioned consent.
-    if area in NEW_READ_AREAS:
-        return not write and policy.get("AREA_READ_V1") is True and policy[area] == "read"
-    if area == "PRESENTATION":
-        return not write and policy[area] in ("read", "write")
-    if area != "CAPTURE":
+    if area in NEW_READ_AREAS and not policy.get("AREA_READ_V1"):
+        return False
+    if write and area == "PRESENTATION" and not policy.get("AREA_READ_V1"):
         return False
     return policy[area] == "write" or (not write and policy[area] == "read")
 
 
 def panel_policy(policy):
-    """Only supported grants survive a new Admin save. Legacy writes become Read."""
+    """Retain explicit selections only, including while the master is off."""
     result = disabled()
     if valid(policy):
         result["ENABLE"] = policy["ENABLE"]
-        for area in ("CAPTURE", "PRESENTATION"):
-            if policy[area] in ("read", "write"):
+        for area in AREAS:
+            if area in NEW_READ_AREAS:
+                if not policy.get("AREA_READ_V1") or policy[area] == "disabled":
+                    continue
+                result["AREA_READ_V1"] = True
+            if (policy[area] == "write" and policy.get("DIRECT_SAVE")
+                    and (area == "CAPTURE" or policy.get("AREA_READ_V1"))):
+                if area != "CAPTURE":
+                    result["AREA_READ_V1"] = True
+                result[area] = "write"
+                result["DIRECT_SAVE"] = True
+            elif policy[area] != "disabled":
                 result[area] = "read"
-        for area in NEW_READ_AREAS:
-            if policy.get("AREA_READ_V1") and policy[area] == "read":
-                result.update(AREA_READ_V1=True)
-                result[area] = "read"
-        if policy["CAPTURE"] == "write" and policy.get("DIRECT_SAVE"):
-            result.update(CAPTURE="write", DIRECT_SAVE=True)
     return result
 
 
 def direct(policy):
-    # Missing on all older installations, including the original write trial.
-    return permits(policy, "CAPTURE", write=True) and policy.get("DIRECT_SAVE") is True
+    return any(permits(policy, area, write=True) for area in AREAS) and policy.get("DIRECT_SAVE") is True
 
 
 def saved_policy(session):

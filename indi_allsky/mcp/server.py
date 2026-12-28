@@ -12,7 +12,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..mcp_policy import direct, permits
+from ..mcp_policy import AREAS, direct, permits
 from .diagnostics import CameraChanged, Diagnostics, Reconnect
 
 Limit = Annotated[int, Field(strict=True, ge=1, le=100)]
@@ -46,14 +46,18 @@ class DiagnosticServer(MCPServer):
     def _permitted(self, name, policy):
         if name == "commit_proposal" and not direct(policy):
             return False
-        return name in self.allowed and permits(policy, self.areas[name], write=name in self.requires_write)
+        if name not in self.allowed:
+            return False
+        areas = (self.areas[name],) if self.areas[name] else AREAS
+        return any(permits(policy, area, write=name in self.requires_write) for area in areas)
 
     async def list_tools(self):
         policy = self._policy()
         return [tool for tool in await super().list_tools() if self._permitted(tool.name, policy)]
 
     async def call_tool(self, name, arguments, context=None):
-        if not self._permitted(name, self._policy()):
+        snapshot = self._policy()
+        if not self._permitted(name, snapshot):
             raise ToolError("ACCESS_DENIED")
         if not isinstance(arguments, dict) or arguments.keys() - self.allowed[name]:
             raise ToolError("INVALID_ARGUMENTS")
@@ -77,7 +81,7 @@ class DiagnosticServer(MCPServer):
                 error = error.__cause__
             raise ToolError(code) from None
         # A later revocation must not misreport an already committed transaction.
-        if name != "commit_proposal" and not self._permitted(name, self._policy()):
+        if name != "commit_proposal" and (snapshot != self._policy() or not self._permitted(name, snapshot)):
             raise ToolError("ACCESS_DENIED")
         return result
 

@@ -64,7 +64,9 @@ def test_application_permissions(tmp_path):
             return asyncio.run(server.call_tool(tool, args)).structured_content
 
         assert names() == READS | WRITES
-        assert sum(f["writable"] for f in call("discover_settings")["settings"].values()) == 23
+        listed = call("discover_settings")["settings"]
+        assert "EXPOSURE_PERIOD" in listed and "IMAGE_SCALE" in listed
+        assert all(f["area"] == "CAPTURE" for f in listed.values() if f["writable"])
         assert call("explain_setting", name="IMAGE_SCALE")["schema"]["writable"]
         assert call("commit_proposal", proposal={})["mock"]
         save(2, CAPTURE="read")
@@ -74,7 +76,10 @@ def test_application_permissions(tmp_path):
                 call(tool)
         assert not any(f["writable"] for f in call("discover_settings")["settings"].values())
         save(3, CAPTURE="disabled")
-        assert names() == {"query_media_catalog"}
+        shared = {"discover_settings", "read_settings", "explain_setting"}
+        assert names() == shared | {"query_media_catalog"}
+        with pytest.raises(ToolError):
+            call("read_settings", names=["IMAGE_SCALE"])
         for tool in READS - names():
             with pytest.raises(ToolError, match="ACCESS_DENIED"):
                 call(tool)
@@ -86,15 +91,20 @@ def test_application_permissions(tmp_path):
         for i, area in enumerate(areas):
             tool = "read_" + area.lower() + "_summary"
             save(i+6, AREA_READ_V1=True, CAPTURE="disabled", PRESENTATION="disabled", **{area: "read"})
-            assert names() == {tool}
-            result = call(tool)
-            assert result["area"] == area and result["writable"] is False
-            assert "SECRET" not in json.dumps(result)
+            assert names() == (shared | ({tool} if area == "SHARING" else set()))
+            result = call("discover_settings")
+            assert set(result["coverage"]) == {area} and result["coverage"][area]["write"] == 0
+            field = next(iter(result["settings"]))
+            assert field in call("read_settings", names=[field])["saved"]
+            assert call("explain_setting", name=field)["schema"]["area"] == area
             if area == "SHARING":
-                assert result["allskyteam_map"]["last_success_unix"] == 100.25
-                assert result["saved"]["ALLSKYMAP.INTERVAL"] is None
+                summary = call(tool)
+                assert "SECRET" not in json.dumps(summary)
+                assert summary["allskyteam_map"]["last_success_unix"] == 100.25
+                with pytest.raises(ToolError):
+                    call("read_settings", names=["ALLSKYMAP__API_KEY"])
             with pytest.raises(ToolError, match="INVALID_ARGUMENTS"):
-                call(tool, field="API_KEY")
+                call("discover_settings", field="API_KEY")
         save(11, ENABLE=False)
         assert not names()
         for tool in READS | WRITES | {"read_sharing_summary"}:
