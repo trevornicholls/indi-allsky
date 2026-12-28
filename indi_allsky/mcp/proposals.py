@@ -163,7 +163,8 @@ class CaptureSettings:
             raise Rejected("Unverified change")
         if embedded(before[name]) or embedded(after[name]):
             raise Rejected("Unsupported setting")
-        for (later,) in self.conn.execute("SELECT id FROM config WHERE id>?", (revision,)):
+        # An INTEGER PRIMARY KEY alone triggers an empty-column SQLite authorizer read.
+        for later, _ in self.conn.execute("SELECT id, createDate FROM config WHERE id>?", (revision,)):
             if canonical(_flat(self.conn, later)[name]) != canonical(after[name]):
                 raise Rejected("Superseded change")
         return form_value(name, before[name])

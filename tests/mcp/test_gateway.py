@@ -126,3 +126,47 @@ def test_new_area_consent():
     for key in NEW_READ_AREAS:
         with pytest.raises(ValueError):
             submission(dict(MCP=dict(new, **{key: "write"}), MCP_REVISION=2), True, 2)
+
+
+def test_restricted_selective_rollback(tmp_path):
+    """Exercise the real SQLite authorizer with the production rowid alias."""
+    from indi_allsky.mcp.proposals import audit_note
+
+    path = tmp_path / "rollback.sqlite"
+    writer = sqlite3.connect(path)
+    try:
+        writer.executescript("""
+            PRAGMA journal_mode=wal;
+            CREATE TABLE config(id INTEGER PRIMARY KEY, createDate DATETIME NOT NULL,
+                                data JSON, note TEXT NOT NULL, user_id INTEGER);
+            CREATE TABLE state(key TEXT, value TEXT);
+            INSERT INTO state VALUES ('DB_CAMERA_ID','1'),('CONFIG_ID','312');
+            CREATE TABLE camera(id,local,hidden,minGain,maxGain,minBinning,maxBinning,minExposure,maxExposure);
+            INSERT INTO camera VALUES(1,1,0,1,22,1,4,0.000001,3600);
+        """)
+        data = deepcopy(IndiAllSkyConfigBase._base_config)
+        data["MCP"] = dict(disabled(), ENABLE=True, CAPTURE="write", DIRECT_SAVE=True)
+        change = dict(camera_id=1, expected_revision=312, rollback_of=None,
+                      diff={"IMAGE_SCALE": {"before": 100, "after": 99}})
+
+        def save(revision, scale, note):
+            writer.execute("INSERT INTO config VALUES(?,?,?,?,1)",
+                           (revision, revision, json.dumps(dict(data, IMAGE_SCALE=scale)), note))
+            writer.commit()
+
+        save(312, 100, "baseline")
+        save(313, 99, audit_note(change) + " client=indi-mcp-ro")
+        for item in tmp_path.iterdir():
+            item.chmod(0o400)
+        tmp_path.chmod(0o500)
+        server = create_application_server(path, 1)
+        args = dict(expected_revision=313, change_revision=313, name="IMAGE_SCALE")
+        result = asyncio.run(server.call_tool("prepare_rollback", args)).structured_content
+        assert result["rollback_of"] == 313
+        assert result["diff"] == {"IMAGE_SCALE": {"before": 99, "after": 100}}
+        save(314, 100, "subsequent edit")
+        with pytest.raises(ToolError, match="CHANGE_SUPERSEDED"):
+            asyncio.run(server.call_tool("prepare_rollback", dict(args, expected_revision=314)))
+    finally:
+        tmp_path.chmod(0o700)
+        writer.close()
