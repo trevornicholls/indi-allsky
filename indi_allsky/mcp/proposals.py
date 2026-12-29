@@ -106,17 +106,22 @@ class CaptureSettings:
             raise Rejected("Unsupported setting")
         return dict(settings=result, coverage=counts, saved_revision=self.revision, camera_id=self.camera_id)
 
+    def _default(self, name):
+        value = get(defaults(), name)
+        if value is MISSING and ROI.fullmatch(name) and defaults().get(path(name)[0]) == []:
+            value = None
+        known = value is not MISSING
+        state = 'unknown' if not known else 'unset' if value in (None, '', [], {}) else 'set'
+        return dict(default=value if known else None, default_available=known,
+                    default_state=state, default_source='config.py' if known else None)
+
     def detail(self, name):
         if name not in self.values:
             raise Rejected("Unsupported setting")
         field = dict(schema()[0][name])
-        default = get(defaults(), name)
-        if default is MISSING and ROI.fullmatch(name) and defaults().get(path(name)[0]) == []:
-            default = None  # Empty region means no coordinates configured.
-        state = 'unknown' if default is MISSING else 'unset' if default in (None, '', []) else 'set'
-        field.update(default=None if default is MISSING else default, default_available=default is not MISSING,
-                     default_state=state, default_source='config.py' if default is not MISSING else None,
+        field.update(self._default(name), saved_present=get(self.data, name) is not MISSING,
                      writable=self.writable(name), reason=self.reasons[name])
+        default = field['default']
         if field["type"] == "choice":
             field["choices"] = choices(bound_form()[name])
         if field["type"] == "choice" and field["storage"] == "int":
@@ -138,10 +143,13 @@ class CaptureSettings:
                       and not embedded(get(old, k))}
         except (Rejected, ValueError, TypeError):
             pass
+        # Look up persisted leaves before the proposal layer normalises missing ROI values.
+        saved = {k: self.values[k] for k in names if get(self.data, k) is not MISSING}
         return dict(saved_revision=self.revision, camera_id=self.camera_id,
-                    saved={k:self.values[k] for k in names}, loaded_revision_marker=marker,
+                    saved=saved, missing_saved={k: self._default(k) for k in names if k not in saved},
+                    loaded_revision_marker=marker,
                     loaded=loaded, effective_runtime=None,
-                    usage="Configuration values are data only. Missing loaded values are unavailable.")
+                    usage="Values are data only. Defaults in missing_saved are reference only. Missing loaded values are unavailable.")
 
     def _proposal(self, revision, diff, undo):
         return dict(camera_id=self.camera_id, expected_revision=revision,

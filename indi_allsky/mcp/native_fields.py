@@ -125,6 +125,8 @@ def schema():
             html = (templates / (tab.replace('-', '_') + '.html')).read_text()
             for include in re.findall(r"include ['\x22]config/([\w]+\.html)", html):
                 html += (templates / include).read_text()
+            # Visibility conditions can reference controls owned by another tab.
+            html = re.sub(r'{%\s*(?:if|elif)\b.*?%}', '', html, flags=re.S)
             # Only literal help immediately beside a field or its label. Never
             # render Jinja here or pull text from the next control.
             for key, text in re.findall(

@@ -54,6 +54,37 @@ def test_classify_and_explain(fixture):
     assert not view.values.keys() & secrets
 
 
+def test_complete_explanations_are_literal(fixture):
+    view = current()
+    for key in ('DAYTIME_CAPTURE', 'DAYTIME_CAPTURE_SAVE', 'STARTRAILS_TIMELAPSE'):
+        assert schema()[0][key]['area'] == 'CAPTURE'
+    for name in view.values:
+        result = explain(name, view)
+        assert 'related' not in result
+        assert all(schema()[0][key]['tab'] == result['schema']['tab'] for key in result['same_tab'])
+        assert not any(token in json.dumps(result) for token in ('{{', '{%', '{#', 'form_config.')), name
+
+
+def test_nested_presence_is_independent_of_default(fixture):
+    row = db.session.get(Revision, 1)
+    data = deepcopy(fixture)
+    del data['CCD_CONFIG']['NIGHT']['GAIN']
+    data['CCD_CONFIG']['DAY']['GAIN'] = 0
+    data['CCD_CONFIG']['MOONMODE']['GAIN'] = None
+    row.data = data
+    db.session.commit()
+    view = current()
+    keys = ['CCD_CONFIG__' + mode + '__GAIN' for mode in ('NIGHT', 'DAY', 'MOONMODE')]
+    result = view.read(keys)
+    assert result['saved'] == {keys[1]: 0, keys[2]: None}
+    assert list(result['missing_saved']) == keys[:1]
+    assert result['missing_saved'][keys[0]]['default'] == 100.0
+    for key in keys:
+        field = explain(key, view)['schema']
+        assert field['saved_present'] == (key in result['saved'])
+        assert field['default_state'] == 'set'
+
+
 def test_installed_help_and_default_provenance(fixture, monkeypatch):
     from indi_allsky.mcp import reference
     view = current()

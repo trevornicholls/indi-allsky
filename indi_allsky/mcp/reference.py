@@ -72,4 +72,4 @@ def explain(name, settings):
                 source_sha256=SHA256 if entry else None,
                 local_note=note,
                 schema=schema,
-                related=[k for k, v in fields.items() if k != name and v["tab"] == schema["tab"]][:16])
+                same_tab=[k for k, v in fields.items() if k != name and v["tab"] == schema["tab"]][:16])
