@@ -85,6 +85,33 @@ def test_nested_presence_is_independent_of_default(fixture):
         assert field['default_state'] == 'set'
 
 
+def test_native_layouts_and_sources(fixture):
+    view = current()
+    def info(key):
+        return explain(key, view)
+    def help_for(key):
+        return schema()[0][key]['help']
+    assert help_for('ALLSKYTEAM_MAP__ENABLE').startswith('Allows registration')
+    assert 'Last temp' not in help_for('DEW_HEATER__TEMP_USER_VAR_SLOT')
+    assert 'dew point' in help_for('DEW_HEATER__TEMP_USER_VAR_SLOT')
+    assert 'I²C' in help_for('TEMP_SENSOR__Z_I2C_ADDRESS')
+    assert 'Sensor B' in help_for('TEMP_SENSOR__B_LABEL')
+    assert help_for('IMAGE_STRETCH__MODE1_GAMMA') == 'Default 3.0.'
+    assert '2.25' in help_for('IMAGE_STRETCH__MODE1_STDDEVS')
+    assert 'synthetic star' in help_for('DETECT_STARS_METHOD')
+    assert 'Detection Mask' in help_for('SQM_ROI_Y1')
+    assert 'Detection Mask' in help_for('ADU_ROI_X1')
+    assert 'Night gain' in info('CCD_CONFIG__NIGHT__GAIN')['explanation']
+    assert 'Night binning' in help_for('CCD_CONFIG__NIGHT__BINNING')
+    assert info('CCD_CONFIG__DAY__GAIN')['explanation'] == 'Day gain or ISO'
+    assert 'QHY' in info('CCD_CONFIG__DAY__GAIN')['local_note']
+    auto = info('CCD_EXPOSURE_DEF')
+    assert '15 minutes' in auto['explanation'] and '0.01 s' in auto['explanation']
+    assert '0.5 s' in auto['local_note']
+    assert auto['bundled_wiki'] == dict(page=auto['page'], version=auto['version'])
+    assert auto['wiki_url'].endswith('/wiki/Configuration-Reference')
+
+
 def test_installed_help_and_default_provenance(fixture, monkeypatch):
     from indi_allsky.mcp import reference
     view = current()

@@ -420,7 +420,8 @@ def test_wiki_bundle(encrypted, monkeypatch):
     from indi_allsky.mcp.proposals import CaptureSettings
     wiki = Path(__file__).parents[2] / "docs/wiki" / reference.PAGE
     assert hashlib.sha256(wiki.read_bytes()).hexdigest() == reference.SHA256
-    rows = {parts[1].strip(): parts[3].strip() for line in wiki.read_text().splitlines()
+    import re
+    rows = {parts[1].strip(): re.sub(r"^\((bool|int|float|str|string|dict|array)\) ", "", parts[3].strip()) for line in wiki.read_text().splitlines()
             if len(parts := line.split("|")) >= 5}
     with app.app_context():
         view = CaptureSettings(db.session.connection().connection.driver_connection, 1)
@@ -428,7 +429,7 @@ def test_wiki_bundle(encrypted, monkeypatch):
             result = reference.explain(key, view)
             label = key.replace("CCD_CONFIG__", "> ").replace("__", " > ")
             assert result["entry"] == rows.get(label)
-            assert result["entry"] or result["local_note"]
+            assert result["explanation"]
             assert result["reference_only"] and set(result["same_tab"]) <= view.values.keys()
             assert len(json.dumps(result).encode()) < 2048
         monkeypatch.setattr(reference, "__version__", "different")

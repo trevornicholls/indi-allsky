@@ -48,6 +48,7 @@ def test_application_permissions(tmp_path):
         data["ALLSKYMAP"].update(API_KEY="SECRET", MAP_LATITUDE="SECRET", INTERVAL="SECRET")
         writer.execute("INSERT INTO state VALUES ('GLOBAL_MAP_STATE',?)", (
             json.dumps(dict(registered=True, last_success=100.25, pending="SECRET")),))
+        del data["CCD_CONFIG"]["NIGHT"]["GAIN"]
         save(1)
         for item in tmp_path.iterdir():
             item.chmod(0o400)
@@ -67,6 +68,12 @@ def test_application_permissions(tmp_path):
         listed = call("discover_settings")["settings"]
         assert "EXPOSURE_PERIOD" in listed and "IMAGE_SCALE" in listed
         assert all(f["area"] == "CAPTURE" for f in listed.values() if f["writable"])
+        key = "CCD_CONFIG__NIGHT__GAIN"
+        read = call("read_settings", names=[key])
+        assert key not in read["saved"]
+        assert read["missing_saved"][key]["default"] == 100.0
+        field = call("explain_setting", name=key)["schema"]
+        assert field["saved_present"] is False and field["default"] == 100.0
         info = call("explain_setting", name="IMAGE_SCALE")
         assert info["schema"]["writable"]
         assert info["wiki_url"] == "https://github.com/aaronwmorris/indi-allsky/wiki/Configuration-Reference"

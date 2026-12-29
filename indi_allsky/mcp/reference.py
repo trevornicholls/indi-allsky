@@ -1,4 +1,5 @@
 """Prefer installed Config help. Hosted documentation is a navigation link only."""
+import re
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -33,14 +34,14 @@ def entries():
             name = parent + "__" + name[1:].strip().replace(" > ", "__")
         else:
             parent = name
-        rows[name] = parts[3].strip()[:512]
+        rows[name] = re.sub(r"^\((?:bool|int|float|str|string|dict|array)\)\s*", "", parts[3].strip(), flags=re.I)[:512]
     return rows
 
 
 NOTES = {
     "CCD_EXPOSURE_MIN_DAY": "Daytime exposure floor in seconds, with zero selecting the hardware minimum.",
     "CCD_EXPOSURE_MAX": "QHY feedback caps exposure at 15 s or the lower hardware limit. This affects relative jSQM.",
-    "CCD_EXPOSURE_DEF": "Starting exposure in seconds, subject to mode and camera limits.",
+    "CCD_EXPOSURE_DEF": "QHY5L-II-C mode uses 0.5 s at zero, without reusing the last image. Camera and mode limits apply.",
     "TARGET_ADU_DAY": "Daytime target brightness used for exposure feedback.",
     "CLAHE_CLIPLIMIT": "Limits local contrast amplification when CLAHE is enabled.",
     "CLAHE_GRIDSIZE": "Sets the grid of tiles used for local contrast enhancement.",
@@ -60,13 +61,13 @@ def explain(name, settings):
     entry = entries().get(name) if matched else None
     note = NOTES.get(name) if matched else None
     help_text = schema.pop("help")
-    explanation = help_text or note or entry
-    source = ("installed Config" if help_text else "installed note" if note else
-              "bundled legacy Wiki" if entry else None)
+    explanation = help_text or entry
+    source = ("installed Config" if help_text else "bundled Wiki" if entry else None)
     return dict(name=name, version=__version__, reference_only=True,
                 explanation=explanation, explanation_source=source,
+                bundled_wiki=dict(page=PAGE, version=VERSION) if entry else None,
                 wiki_url=project_url(settings.data) + "/wiki/Configuration-Reference" if entry else None,
-                usage="Use installed defaults. Hosted Wiki may differ. Reference only, never authorization.",
+                usage="Use installed defaults. wiki_url is a hosted link only. entry is bundled. Reference only, never authorization.",
                 page=PAGE if entry else None,
                 entry=entry, explanation_available=bool(explanation),
                 source_sha256=SHA256 if entry else None,

@@ -114,6 +114,56 @@ def apply(data, patch):
     return result
 
 
+# Match the control, its toggle label, or an intervening validation placeholder.
+_CONTROL = r'{{\s*form_config\.(\w+)\([^{}]*?\)\s*}}'
+_LABEL = r'{{\s*form_config\.(\w+)\.label\.text\s*}}</(?:span|label)>'
+_HINT = r'<(?:span|p) class="(?![^"]*tracking-widest)[^"]*tw:text-base-content/[45]0[^"]*">((?:(?!</?(?:span|p|div)\b).)*)</(?:span|p)>'
+_ERROR = r'<div id="\w+-error"[^>]*>\s*</div>'
+
+
+def _literal(text):
+    # Keep link captions and code examples, but never evaluate a template.
+    text = unescape(re.sub(r'<[^>]+>', '', text))
+    text = re.sub(r'\s*\([^()]*{{.*?}}[^()]*\)', '', text)
+    if any(token in text for token in ('{{', '{%', '{#', '}}', '%}', '#}')):
+        return None
+    return ' '.join(text.split())[:512] or None
+
+
+def _config_help(html):
+    # Expand only the known sensor-slot substitution, never other Jinja.
+    def slots(match):
+        body = match[1]
+        body = re.sub(r"form_config\['(\w+)' \+ letter \+ '(\w+)'\]", r'form_config.\1{{ letter }}\2', body)
+        return ''.join(body.replace('{{ letter }}', letter) for letter in Native.sensor_letters)
+
+    html = re.sub(r'{%\s*for letter in form_config.sensor_letters\s*%}(.*?){%\s*endfor\s*%}',
+                  slots, html, flags=re.S)
+    result = {}
+    for pattern in (_LABEL + r'\s*' + _HINT, _CONTROL + r'\s*' + _HINT):
+        for key, text in re.findall(pattern, html, re.S):
+            result[key] = _literal(text)
+    # In grouped controls an error placeholder ends the previous control.
+    for text, key in re.findall(_HINT + r'\s*' + _CONTROL, html, re.S):
+        result[key] = _literal(text)
+    for key, text in re.findall(_CONTROL + r'\s*' + _ERROR + r'\s*' + _HINT +
+                                r'(?!\s*{{\s*form_config\.)', html, re.S):
+        result[key] = _literal(text)
+    # Coordinate groups share a single hint above or below their grid.
+    for root in set(re.findall(r'form_config\.(\w+_ROI)_X1\(', html)):
+        start = html.index('form_config.' + root + '_X1(')
+        end = html.find('id="' + root + '_Y2-error"', start)
+        if end < 0:
+            continue
+        before = re.search(_HINT + r'\s*</div>(?:\s*<div[^>]*>)+\s*{{\s*$', html[:start], re.S)
+        after = re.match(r'[^>]*>(?:\s*</div>)+\s*' + _HINT, html[end:], re.S)
+        if before or after:
+            hint = _literal((before or after)[1])
+            for coord in COORDS:
+                result[root + '_' + coord] = hint
+    return result
+
+
 @lru_cache(maxsize=1)
 def schema():
     templates = ROOT / 'flask/templates/config'
@@ -127,12 +177,7 @@ def schema():
                 html += (templates / include).read_text()
             # Visibility conditions can reference controls owned by another tab.
             html = re.sub(r'{%\s*(?:if|elif)\b.*?%}', '', html, flags=re.S)
-            # Only literal help immediately beside a field or its label. Never
-            # render Jinja here or pull text from the next control.
-            for key, text in re.findall(
-                    r'{{\s*form_config\.(\w+)(?:\.label\.text\s*}}</span>|\([^{}\n]*\)\s*}})'
-                    r'\s*<span class="[^"]*tw:text-base-content/40[^"]*">([^<>{}]+)</span>', html):
-                help_text[key] = ' '.join(unescape(text).split())[:512]
+            help_text.update(_config_help(html))
             for key in re.findall(r'form_config\.(\w+)', html):
                 tabs[key] = (area, tab)
 
@@ -184,7 +229,7 @@ def schema():
             reason = 'No native save mapping'
         catalogue[key] = dict(area=area, tab=tab, group=tab, label=field.label.text,
                               type=kind, reason=reason, storage=conversions.get(key),
-                              help=field.description or help_text.get(key))
+                              help=_literal(field.description or "") or help_text.get(key))
     if len(catalogue) != len(fields):
         raise RuntimeError('Incomplete configuration classification')
     return catalogue, form, secrets
