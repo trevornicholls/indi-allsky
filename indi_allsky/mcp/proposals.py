@@ -111,7 +111,11 @@ class CaptureSettings:
             raise Rejected("Unsupported setting")
         field = dict(schema()[0][name])
         default = get(defaults(), name)
+        if default is MISSING and ROI.fullmatch(name) and defaults().get(path(name)[0]) == []:
+            default = None  # Empty region means no coordinates configured.
+        state = 'unknown' if default is MISSING else 'unset' if default in (None, '', []) else 'set'
         field.update(default=None if default is MISSING else default, default_available=default is not MISSING,
+                     default_state=state, default_source='config.py' if default is not MISSING else None,
                      writable=self.writable(name), reason=self.reasons[name])
         if field["type"] == "choice":
             field["choices"] = choices(bound_form()[name])

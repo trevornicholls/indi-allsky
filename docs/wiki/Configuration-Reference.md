@@ -1,5 +1,5 @@
-# Legacy Page
-This page has not been updated in a while and is no longer maintained.  There are many more settings in the config, but the config is fully managed via the web interface.
+# Configuration reference
+This partial reference includes legacy entries. Check your installed Config help and software version before applying advice. Camera limits can change the effective values. An unset default leaves a value unconfigured. An unknown default means the installed software could not establish it.
 
 # General
 
@@ -12,20 +12,22 @@ You may use the config.py utility to manipulate the configuration from the comma
 | INDI_SERVER         | localhost   | (str) Hostname for INDI server |
 | INDI_PORT           | 7624        | (int) Port for INDI server |
 | INDI_CAMERA_NAME    |             | (str) Camera name (if multiple cameras connected) |
+| GITHUB_LINK_BASE     | https://github.com/aaronwmorris | Optional GitHub owner URL in Admin. Leave blank for upstream or use https://github.com/trevornicholls for fork links. This changes display links only. |
 | CCD_CONFIG          |             | (dict) Indi configuration parameters for CCD |
-| > NIGHT > GAIN      |             | (int) Gain/ISO for night time |
-| > NIGHT > BINNING   |             | (int) Bin mode for night time |
-| > MOONMODE > GAIN    |            | (int) Gain/ISO for moon mode|
-| > MOONMODE > BINNING |            | (int) Bin mode for moon mode|
-| > DAY > GAIN        |             | (int) Gain/ISO for day time |
-| > DAY > BINNING     |             | (int) Bin mode for day time |
+| > NIGHT > GAIN       | 100.0       | Night gain or ISO |
+| > NIGHT > BINNING   | 1           | (int) Bin mode for night time |
+| > MOONMODE > GAIN    | 75.0        | Moon mode gain or ISO |
+| > MOONMODE > BINNING | 1          | (int) Bin mode for moon mode|
+| > DAY > GAIN         | 0.0         | Day gain or ISO |
+| > DAY > BINNING     | 1           | (int) Bin mode for day time |
 | INDI_CONFIG_DEFAULTS |            | (dict) Indi default configuration parameters |
 | > PROPERTIES        |             | (dict) Indi properties (number) |
 | > TEXT              |             | (dict) Indi properties (text) |
 | > SWITCHES          |             | (dict) Indi switches |
-| CCD_EXPOSURE_MAX    | 15.0        | (float) Maximum exposure time |
-| CCD_EXPOSURE_MIN    | Auto detected | (float) Minimum exposure time |
-| CCD_EXPOSURE_DEF    | CCD_EXPOSURE_MIN | (float) Default/starting exposure |
+| CCD_EXPOSURE_MAX     | 15.0        | Maximum exposure in seconds |
+| CCD_EXPOSURE_MIN     | 0.0         | Night minimum exposure in seconds, subject to the camera minimum |
+| CCD_EXPOSURE_MIN_DAY | 0.0         | Day minimum exposure in seconds, subject to the camera minimum |
+| CCD_EXPOSURE_DEF     | 0.0         | Starting exposure in seconds, subject to camera and mode limits |
 | EXPOSURE_PERIOD     | 15.0        | (float) Seconds between beginning of each exposure (Night) |
 | EXPOSURE_PERIOD_DAY | 15.0        | (float) Seconds between beginning of each exposure (Day) |
 | FOCUS_MODE          | false       | (bool) Focus mode is used to take exposures as quickly as possible to aid in focusing |
@@ -41,7 +43,8 @@ You may use the config.py utility to manipulate the configuration from the comma
 | TEMP_DISPLAY        | c           | (str) Temperature display conversion c = celcius, f = fahrenheit, k = kelvin |
 | CCD_TEMP_SCRIPT     |             | (str) External script used for CCD temperature.  Used when a camera does not support temperature measurements. |
 | GPS_TIMESYNC        | false       | (bool) Sync system time from GPS |
-| TARGET_ADU          | varies      | (int) Target image brightness to calculate exposure time |
+| TARGET_ADU           | 75          | Night target brightness for exposure feedback |
+| TARGET_ADU_DAY       | 75          | Day target brightness for exposure feedback |
 | TARGET_ADU_DEV      | 10          | (int) Deviation +/- from target ADU to recalculate exposure time (night) |
 | TARGET_ADU_DEV_DAY  | 20          | (int) Deviation +/- from target ADU to recalculate exposure time (day) |
 | ADU_ROI             | []          | (array) Region of interest to calculate ADU (x1, y1, x2, y2) - Note: ROI calculated using bin 1 coordinates, scaled for bin value |
@@ -69,7 +72,8 @@ You may use the config.py utility to manipulate the configuration from the comma
 | KEOGRAM_H_SCALE     | 100         | (int) Horizontal scaling of keograms |
 | KEOGRAM_V_SCALE     | 33          | (int) Vertical scaling of keograms |
 | KEOGRAM_LABEL       | true        | (bool) Label keogram timeline |
-| STARTRAILS_MAX_ADU  | 50          | (int) Max ADU/brightness of image to be included in star trails |
+| STARTRAILS_MAX_ADU   | 65          | Maximum brightness for frames included in star trails |
+| STARTRAILS_MIN_STARS | 0           | Minimum detected stars for frames included in star trails |
 | STARTRAILS_MASK_THOLD    | 190    | (int) Minimum threshold for star mask generation for star trails |
 | STARTRAILS_PIXEL_THOLD   | 1.0    | (float) Cutoff percentage of pixels in mask to eliminate images from star trails |
 | STARTRAILS_TIMELAPSE     | True   | (bool) Generate star trails timelapse video |
@@ -86,7 +90,7 @@ You may use the config.py utility to manipulate the configuration from the comma
 | IMAGE_ROTATE        |             | (str) Image rotation (cv2 enum) |
 | IMAGE_FLIP_V        | true        | (bool) Flip images vertically |
 | IMAGE_FLIP_H        | true        | (bool) Flip images horizontally |
-| IMAGE_SCALE         | 100         | (percent) Image scaling factor |
+| IMAGE_SCALE          | 100         | Output scale as a percentage. Scaled dimensions are rounded to even pixels. |
 | IMAGE_CROP_ROI      | []          | (array) Region of interest to crop image (x1, y1, x2, y2) |
 | IMAGE_SAVE_FITS     | false       | (bool) Save raw FITS image data |
 | IMAGE_EXPORT_RAW    | ""          | (string) Export raw images this file format |

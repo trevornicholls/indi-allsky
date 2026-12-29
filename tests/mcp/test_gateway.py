@@ -67,9 +67,19 @@ def test_application_permissions(tmp_path):
         listed = call("discover_settings")["settings"]
         assert "EXPOSURE_PERIOD" in listed and "IMAGE_SCALE" in listed
         assert all(f["area"] == "CAPTURE" for f in listed.values() if f["writable"])
-        assert call("explain_setting", name="IMAGE_SCALE")["schema"]["writable"]
+        info = call("explain_setting", name="IMAGE_SCALE")
+        assert info["schema"]["writable"]
+        assert info["wiki_url"] == "https://github.com/aaronwmorris/indi-allsky/wiki/Configuration-Reference"
+        assert info["explanation_source"] == "installed Config"
+        assert info["explanation"] == "Scale factor for timelapse images."
         assert call("commit_proposal", proposal={})["mock"]
+        data["GITHUB_LINK_BASE"] = "https://github.com/trevornicholls"
         save(2, CAPTURE="read")
+        moved = call("explain_setting", name="IMAGE_SCALE")
+        assert moved["wiki_url"] == info["wiki_url"].replace("aaronwmorris", "trevornicholls")
+        for key in ("explanation", "version", "local_note", "entry", "source_sha256"):
+            assert moved[key] == info[key]
+        assert not moved["schema"]["writable"]
         assert names() == READS
         for tool in WRITES | {"compare", "unknown"}:
             with pytest.raises(ToolError, match="ACCESS_DENIED"):

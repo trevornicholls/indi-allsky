@@ -1,5 +1,6 @@
 """Bind native configuration metadata without initializing Flask or probing devices."""
 import ast
+from html import unescape
 from copy import deepcopy
 from functools import lru_cache
 import json
@@ -16,7 +17,7 @@ from ..sensor_slots import SENSOR_DEFAULTS
 from .setting_schema import Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
-META = {"RELOAD_ON_SAVE", "CONFIG_REVISION", "CONFIG_NOTE", "ADMIN_NETWORKS_FLASK",
+META = {"GITHUB_LINK_BASE", "RELOAD_ON_SAVE", "CONFIG_REVISION", "CONFIG_NOTE", "ADMIN_NETWORKS_FLASK",
         "YOUTUBE__CREDS_STORED", "YOUTUBE__REDIRECT_URI"}
 PROTECTED = {"LOCAL_AUTH_ENABLE", "ENCRYPT_PASSWORDS", "WEB_LOCAL_IMAGES_ADMIN",
              "WEB_NONLOCAL_IMAGES", "CAPTURE_PAUSE", "FOCUS_MODE", "CAMERA_INTERFACE",
@@ -118,11 +119,18 @@ def schema():
     templates = ROOT / 'flask/templates/config'
     groups = ast.literal_eval((templates / 'mcp.html').read_text().split('set groups = ', 1)[1].split('%}', 1)[0].strip())
     tabs = {}
+    help_text = {}
     for area, (_, names) in groups.items():
         for tab in names:
             html = (templates / (tab.replace('-', '_') + '.html')).read_text()
             for include in re.findall(r"include ['\x22]config/([\w]+\.html)", html):
                 html += (templates / include).read_text()
+            # Only literal help immediately beside a field or its label. Never
+            # render Jinja here or pull text from the next control.
+            for key, text in re.findall(
+                    r'{{\s*form_config\.(\w+)(?:\.label\.text\s*}}</span>|\([^{}\n]*\)\s*}})'
+                    r'\s*<span class="[^"]*tw:text-base-content/40[^"]*">([^<>{}]+)</span>', html):
+                help_text[key] = ' '.join(unescape(text).split())[:512]
             for key in re.findall(r'form_config\.(\w+)', html):
                 tabs[key] = (area, tab)
 
@@ -173,7 +181,8 @@ def schema():
                 raise RuntimeError('No native mapping for ' + key)
             reason = 'No native save mapping'
         catalogue[key] = dict(area=area, tab=tab, group=tab, label=field.label.text,
-                              type=kind, reason=reason, storage=conversions.get(key))
+                              type=kind, reason=reason, storage=conversions.get(key),
+                              help=field.description or help_text.get(key))
     if len(catalogue) != len(fields):
         raise RuntimeError('Incomplete configuration classification')
     return catalogue, form, secrets

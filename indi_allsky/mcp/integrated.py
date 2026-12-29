@@ -61,7 +61,7 @@ def create_application_server(database, camera_id, *, live=False, commit=None, c
 
     @server.tool()
     def explain_setting(name: StrictStr) -> dict[str, object]:
-        """One accessible setting. Offline reference only. Null entry means no matched excerpt."""
+        """Installed Config help and defaults. Entry is a bundled Wiki excerpt. Hosted links may differ."""
         with reader.transaction() as conn:
             settings = CaptureSettings(conn, camera_id, restricted=True)
             return dict(explain(name, settings), camera_id=camera_id, dataset=dataset)

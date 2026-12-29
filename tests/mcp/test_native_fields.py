@@ -54,6 +54,25 @@ def test_classify_and_explain(fixture):
     assert not view.values.keys() & secrets
 
 
+def test_installed_help_and_default_provenance(fixture, monkeypatch):
+    from indi_allsky.mcp import reference
+    view = current()
+    assert 'GITHUB_LINK_BASE' not in view.values
+    with pytest.raises(Rejected):
+        explain('GITHUB_LINK_BASE', view)
+    assert explain('CFA_PATTERN', view)['schema']['default_state'] == 'unset'
+    assert explain('CCD_EXPOSURE_MIN', view)['schema']['default_state'] == 'set'
+    assert explain('DETECT_STARS', view)['explanation'].startswith('Detect stars in each frame.')
+    monkeypatch.delitem(defaults(), 'IMAGE_SCALE')
+    monkeypatch.setattr(reference, '__version__', 'another-version')
+    result = explain('IMAGE_SCALE', view)
+    assert result['schema']['default_state'] == 'unknown'
+    assert not result['schema']['default_available']
+    assert result['wiki_url'] is result['entry'] is None
+    assert result['version'] == 'another-version'
+    assert result['explanation_source'] == 'installed Config'
+
+
 def test_secrets_and_overlay(fixture, tmp_path):
     data = deepcopy(fixture)
     for i, key in enumerate(sorted(schema()[2])):

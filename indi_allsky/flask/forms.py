@@ -20,6 +20,7 @@ import dbus
 from passlib.hash import argon2
 
 from .. import constants
+from ..project_links import valid_base, UPSTREAM
 from .. import asi676mc
 from .. import asi676mc_calibration
 
@@ -113,6 +114,11 @@ def INDI_PORT_validator(form, field):
 def INDI_CAMERA_NAME_validator(form, field):
     if not field.data:
         return
+
+
+def GITHUB_LINK_BASE_validator(form, field):
+    if field.data not in (None, '') and not valid_base(field.data):
+        raise ValidationError('Enter https://github.com/ followed by a single user or organisation name.')
 
 
 def WEBSITE__TITLE_validator(form, field):
@@ -4807,6 +4813,7 @@ class IndiAllskyConfigForm(FlaskForm):
     NIGHT_MOONMODE_ALT_DEG           = FloatField('Moonmode Moon Altitude', validators=[NIGHT_MOONMODE_ALT_DEG_validator])
     NIGHT_MOONMODE_PHASE             = FloatField('Moonmode Moon Phase', validators=[NIGHT_MOONMODE_PHASE_validator])
     WEB_STATUS_TEMPLATE              = TextAreaField('Status Template', validators=[DataRequired(), WEB_STATUS_TEMPLATE_validator])
+    GITHUB_LINK_BASE                 = StringField('GitHub project link base', validators=[GITHUB_LINK_BASE_validator], render_kw={'placeholder': UPSTREAM})
     WEB_EXTRA_TEXT                   = StringField('Extra HTML Info File', validators=[WEB_EXTRA_TEXT_validator])
     WEBSOCKET_API_KEY                = StringField('WebSocket API Key', validators=[WEBSOCKET_API_KEY_validator])
     WEB_NONLOCAL_IMAGES              = BooleanField('Non-Local Images')

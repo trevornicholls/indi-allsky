@@ -105,6 +105,30 @@ class GlobalMapWebTest(MapAppTestCase):
         self.assertEqual(IndiAllSkyDbConfigTable.query.count(), configs)
         self.assertEqual(IndiAllSkyDbTaskQueueTable.query.count(), 0)
 
+    def test_project_links_follow_config_without_changing_publication(self):
+        upstream = 'https://github.com/aaronwmorris'
+        fork = 'https://github.com/trevornicholls'
+        data, page = self._accuracy_form_data()
+        self.assertIn((upstream + '/indi-allsky/wiki/AllskyTeam-Map').encode(), page)
+        data['GITHUB_LINK_BASE'] = fork + '/indi-allsky'
+        bad = self.client.post('/indi-allsky/ajax/config', json=data)
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn('GITHUB_LINK_BASE', bad.get_json())
+        data['GITHUB_LINK_BASE'] = fork + '/'
+        saved = self.client.post('/indi-allsky/ajax/config', json=data)
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        data, page = self._accuracy_form_data()
+        self.assertEqual(data['GITHUB_LINK_BASE'], fork)
+        self.assertEqual(data['ALLSKYTEAM_MAP__IMAGE_URL'], self.IMAGE_URL)
+        self.assertIn((fork + '/indi-allsky/wiki/AllskyTeam-Map').encode(), page)
+        self.assertIn((fork + '/indi-allsky/wiki/ADS%E2%80%90B-Aircraft-Tracking').encode(), page)
+        self.assertNotIn((upstream + '/indi-allsky/').encode(), page)
+        support = self.client.get('/indi-allsky/support')
+        self.assertIn((fork + '/indi-allsky/issues').encode(), support.data)
+        data['GITHUB_LINK_BASE'] = ''
+        self.assertEqual(self.client.post('/indi-allsky/ajax/config', json=data).status_code, 200)
+        self.assertIn((upstream + '/indi-allsky/issues').encode(), self.client.get('/indi-allsky/support').data)
+
     def test_real_form_save_is_not_registration(self):
         captured=[]
         def receive(sender,template,context,**kw):
@@ -451,7 +475,7 @@ const $ = selector => ({
         page = (root / 'docs/wiki/AllskyTeam-Map.md').read_text()
         self.assertFalse((root / 'docs/wiki/Global-Allsky-Map.md').exists())
         template = (root / 'indi_allsky/flask/templates/config/global_allsky_map.html').read_text()
-        self.assertEqual(template.count('https://github.com/aaronwmorris/indi-allsky/wiki/AllskyTeam-Map'), 2)
+        self.assertEqual(template.count('{{ project_url }}/wiki/AllskyTeam-Map'), 2)
         self.assertNotIn('/wiki/Global-Allsky-Map', template)
         self.assertIn('>AllskyTeam Map wiki page</a>', template)
         self.assertFalse((root / 'docs/global-allsky-map.md').exists())

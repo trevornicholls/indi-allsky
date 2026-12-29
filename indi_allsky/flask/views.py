@@ -3966,6 +3966,7 @@ class ConfigView(FormView):
             'NIGHT_MOONMODE_ALT_DEG'         : '{0:0.1f}'.format(self.indi_allsky_config.get('NIGHT_MOONMODE_ALT_DEG', 5.0)),
             'NIGHT_MOONMODE_PHASE'           : self.indi_allsky_config.get('NIGHT_MOONMODE_PHASE', 50.0),
             'WEB_STATUS_TEMPLATE'            : self.indi_allsky_config.get('WEB_STATUS_TEMPLATE', ''),
+            'GITHUB_LINK_BASE'               : self.indi_allsky_config.get('GITHUB_LINK_BASE', ''),
             'WEB_EXTRA_TEXT'                 : self.indi_allsky_config.get('WEB_EXTRA_TEXT', ''),
             'WEBSOCKET_API_KEY'              : self.indi_allsky_config.get('WEBSOCKET_API_KEY', ''),
             'WEB_NONLOCAL_IMAGES'            : self.indi_allsky_config.get('WEB_NONLOCAL_IMAGES', False),
@@ -5042,6 +5043,8 @@ class AjaxConfigView(BaseView):
         self.indi_allsky_config['NIGHT_MOONMODE_ALT_DEG']               = float(request.json['NIGHT_MOONMODE_ALT_DEG'])
         self.indi_allsky_config['NIGHT_MOONMODE_PHASE']                 = float(request.json['NIGHT_MOONMODE_PHASE'])
         self.indi_allsky_config['WEB_STATUS_TEMPLATE']                  = str(request.json['WEB_STATUS_TEMPLATE'])
+        if 'GITHUB_LINK_BASE' in request.json:
+            self.indi_allsky_config['GITHUB_LINK_BASE'] = (form_config.GITHUB_LINK_BASE.data or '').rstrip('/')
         self.indi_allsky_config['WEB_EXTRA_TEXT']                       = str(request.json['WEB_EXTRA_TEXT'])
         self.indi_allsky_config['WEBSOCKET_API_KEY']                    = str(request.json.get('WEBSOCKET_API_KEY', '')).strip()
         app.config['WEBSOCKET_API_KEY']                                 = self.indi_allsky_config['WEBSOCKET_API_KEY']

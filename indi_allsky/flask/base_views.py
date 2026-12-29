@@ -14,6 +14,7 @@ from pprint import pformat  # noqa: F401
 import ephem
 
 from .. import constants
+from ..project_links import project_url
 from .. import asi676mc
 
 from flask import request
@@ -1219,6 +1220,7 @@ class TemplateView(BaseView):
         #app.logger.info('Status data: %s', status_data)
 
         context = {
+            'project_url'        : project_url(self.indi_allsky_config),
             'website_title'      : self.indi_allsky_config.get('WEBSITE', {}).get('TITLE', 'indi-allsky'),
             'page_title'         : self.page_title,
             'camera_id'          : self.camera.id,
