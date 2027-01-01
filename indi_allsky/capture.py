@@ -1503,7 +1503,7 @@ class CaptureWorker(Process):
         config_exposure_def = math.ceil(float(self.config.get('CCD_EXPOSURE_DEF', 0.0)) * 1000000) / 1000000
 
         if qhy_c.enabled(self.config) and not config_exposure_def:
-            config_exposure_def = 0.5  # never reseed this strategy from SQLite
+            config_exposure_def = 0.5  # QHY fallback when no startup exposure is configured
 
         # set default exposure, gain
         if config_exposure_def:
@@ -1671,6 +1671,7 @@ class CaptureWorker(Process):
             self._c_apply(initial)
             self.c_gate.next = self.c_gate.ordinary = initial
             self.indiclient.c_gate = self.c_gate
+            self._c_startup_gain = gain_normalizer if ccd_min_binning <= 1 <= ccd_max_binning else None
 
 
     def _sync_camera(self, camera, camera_metadata):
@@ -2214,6 +2215,13 @@ class CaptureWorker(Process):
         self.indiclient.configureCcdDevice(self.indi_config)
         if self.c_gate:
             self.c_gate.set_mode(qhy_c.mode_name(self.night, self.moonmode))
+            # First configuration applies the actual Day/Night preset before
+            # comparing readout. Later mode transitions never consult history.
+            if self._c_startup_gain is not None:
+                snap_gain = self._c_startup_gain
+                self._c_startup_gain = None
+                if not self.focus_mode and self.night is not None and self.moonmode is not None:
+                    self._c_warm_start(snap_gain)
             self._c_apply(qhy_c.clamp(self.c_gate.next, self.c_gate.bounds()))
 
 
@@ -2477,6 +2485,24 @@ class CaptureWorker(Process):
 
         self.video_q.put({'task_id' : task.id})
 
+
+    def _c_warm_start(self, snap_gain):
+        image = IndiAllSkyDbImageTable
+        try:
+            with app.app_context():
+                # Local image IDs follow completion order even across clock
+                # changes. Never skip a newer incompatible or malformed row.
+                last = image.query.filter_by(camera_id=self.camera_id).order_by(image.id.desc()).first()
+                if last is None:
+                    return
+                image_id = last.id
+                seed = qhy_c.startup_pair(last, self.camera_id, self.c_gate, snap_gain, time.time())
+        except Exception as exc:
+            # This optional read must not prevent capture or log SQL payloads.
+            logger.info('QHY C using startup defaults (%s)', type(exc).__name__)
+            return
+        self.c_gate.next = self.c_gate.ordinary = seed
+        logger.info('QHY C warm start from image %d: %.6fs gain %d', image_id, seed[0], seed[1])
 
     def _c_apply(self, proposal):
         exposure, gain, binning = proposal

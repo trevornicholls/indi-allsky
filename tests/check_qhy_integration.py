@@ -66,4 +66,45 @@ else:raise AssertionError('fractional gain accepted')
 assert calls==[3]
 print('Real INDI final writer: integer accepted with fresh acknowledgement; fractional rejected before write')
 
+# The real ORM and driver methods, with no physical camera or live DB.
+from datetime import datetime
+from sqlalchemy import event
+from indi_allsky.capture import CaptureWorker, app, db, IndiAllSkyDbImageTable as Image
+from queue import Queue as LocalQueue
+
+now = datetime.now()
+readout = dict(bin_x=1, bin_y=1, format='INDI_RAW', speed=0)
+command = dict(exposure=9.25, gain=7, binning=1, readout=readout, mode='night', kind='normal')
+with app.app_context():
+    assert db.engine.url.database == ':memory:'
+    db.create_all()
+    db.session.add(Image(camera_id=1, filename='test.jpg', fileSize=1000, dayDate=now.date(),
+                         createDate=now, night=True, moonmode=False, exposure=9.25, gain=7,
+                         binmode=1, adu=75, data=dict(
+                             utc_offset=now.astimezone().utcoffset().total_seconds(),
+                             qhy_controller=dict(command=command, ok=True, proposal=[12, 9, 1]),
+                             qhy_native=dict(valid=True, fits_gain=7, fits_exposure=9.25))))
+    db.session.commit()
+    queries = []
+    event.listen(db.engine, 'before_cursor_execute', lambda conn, cur, sql, *args: queries.append(sql))
+
+gate = C.FrameGate(cfg, LocalQueue(), [0, 0], readout=lambda: readout)
+gate.set_mode('night')
+gate.next = gate.ordinary = (.005, 1, 1)
+f.c_gate = gate
+f.gain, f.binning, f.timeout = 1, 1, 10
+f.ccd_device = SimpleNamespace(getDriverExec=lambda: 'indi_qhy_ccd')
+f._expUtils = SimpleNamespace(EXPOSURE_CURRENT=.005, GAIN_CURRENT=1)
+f.setCcdGain = lambda gain: IndiClient.setCcdGain(f, gain)
+f.setCcdExposure = lambda *a, **kw: IndiClient.setCcdExposure(f, *a, **kw)
+f.configureDevice = lambda device, config, **kw: IndiClient.set_number(f, device, 'CCD_GAIN', config['PROPERTIES']['CCD_GAIN'])
+ctl.getState = lambda: PyIndi.IPS_OK
+f.set_number = lambda device, name, values, **kw: (gate.property(name, values), calls.append(values))
+capture = SimpleNamespace(camera_id=1, c_gate=gate, indiclient=f, _expUtils=f._expUtils)
+CaptureWorker._c_warm_start(capture, float)
+assert len(queries) == 1 and queries[0].startswith('SELECT') and 'LIMIT' in queries[0]
+CaptureWorker._c_apply(capture, gate.next)
+CaptureWorker.shoot(capture, f._expUtils.EXPOSURE_NEXT, f._expUtils.GAIN_NEXT, f._expUtils.BINNING_NEXT, sync=False)
+assert not gate.fault and calls[1:] == [7, {'CCD_EXPOSURE_VALUE': 9.25}], (gate.fault, calls)
+print('PASS single SQLite SELECT, acknowledged gain 7 then CCD_EXPOSURE 9.25')
 _tmp.cleanup()

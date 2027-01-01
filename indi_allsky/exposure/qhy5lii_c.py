@@ -85,6 +85,46 @@ def exposure_quantum(readout):
     return (1650. + 50. * readout['traffic']) / 12. / 1e6
 
 
+def startup_pair(image, camera_id, gate, snap_gain, now):
+    """Validate the completed command, never the next feedback proposal."""
+    check(image.camera_id == camera_id and camera_id is not None and image.fileSize > 0
+          and image.exclude is False, 'incomplete or excluded image')
+    captured = image.createDate  # local wall time, with offset in image data
+    check(captured.tzinfo is None and captured.replace(fold=0).timestamp() == captured.replace(fold=1).timestamp(),
+          'ambiguous or nonexistent local time')
+    offset = integer(image.data['utc_offset'])
+    check(captured.astimezone().utcoffset().total_seconds() == offset
+          and 0 <= now - captured.timestamp() <= 900, 'invalid capture age or offset')
+    check(type(image.night) is bool and type(image.moonmode) is bool and (image.night or not image.moonmode),
+          'unknown capture mode')
+    reply = image.data['qhy_controller']
+    native = image.data['qhy_native']
+    command = reply['command']
+    check(reply['ok'] is True and native['valid'] is True and command['kind'] == 'normal'
+          and command['mode'] == gate.mode == mode_name(image.night, image.moonmode), 'incompatible frame')
+    readout = gate.readout()
+    check(readout and not readout.get('unverified') and readout == command['readout']
+          and readout['bin_x'] == readout['bin_y'] == 1,
+          'unverified or changed readout')
+    bounds = gate.bounds()
+    pair = validate((image.exposure, image.gain, image.binmode), bounds)
+    e, gain, _ = pair
+    check(gain in bounds['codes'] and snap_gain(gain) == gain and round(e, 6) == e,
+          'not an available startup setting')
+    check(not isinstance(image.exposure, bool) and not isinstance(command['exposure'], bool)
+          and (command['exposure'], integer(command['gain']), integer(command['binning'])) == pair
+          and integer(native['fits_gain']) == gain, 'inconsistent recorded command')
+    # FITS EXPTIME is a rounded label. Use the original validated exposure.
+    check(not isinstance(native['fits_exposure'], bool)
+          and abs(native['fits_exposure'] - e) <= fits_tolerance(e), 'inconsistent FITS exposure')
+    return pair
+
+
+def fits_tolerance(exposure):
+    printed_unit = 10. ** (math.floor(math.log10(exposure)) - 6)
+    return max(2.1e-6, printed_unit * .5 + 1e-12)
+
+
 def exposure_rows(exposure, quantum):
     return max(1, int(int(exposure * 1e6) / (quantum * 1e6)))
 
@@ -660,8 +700,7 @@ class FrameGate:
             # Retain the existing 2.1us floor; at 10..15s half a printed unit
             # is 5us. This compares labels, not physical integration accuracy.
             reported_exposure = float(h['EXPTIME'])
-            printed_unit = 10. ** (math.floor(math.log10(c['exposure'])) - 6)
-            tolerance = max(2.1e-6, printed_unit * .5 + 1e-12)
+            tolerance = fits_tolerance(c['exposure'])
             check(math.isfinite(reported_exposure) and abs(reported_exposure - c['exposure']) <= tolerance,
                   f"QHY FITS exposure mismatch: requested={c['exposure']!r} reported={reported_exposure!r} tolerance={tolerance!r}")
             check(float(h['GAIN']) == c['gain'] and h.get('XBINNING') == 1

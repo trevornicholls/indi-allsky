@@ -105,7 +105,7 @@ class SqmProposalHandoff(unittest.TestCase):
         worker = next(node for node in tree.body
                       if isinstance(node, ast.ClassDef) and node.name == 'CaptureWorker')
         methods = [node for node in worker.body
-                   if isinstance(node, ast.FunctionDef) and node.name in ('shoot', '_c_apply')]
+                   if isinstance(node, ast.FunctionDef) and node.name in ('shoot', '_c_apply', '_c_warm_start', 'reconfigureCcd')]
         cls.capture_methods = {'qhy_c': C, 'logger': logging.getLogger(__name__)}
         exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), 'exec'),
              cls.capture_methods)
@@ -158,6 +158,104 @@ class SqmProposalHandoff(unittest.TestCase):
 
     def start_sqm(self):
         return self.start((2., 3, 1))
+
+    def startup(self, mode='night', gain=7, age=900, *, mutate=None, focus=False, snap=float):
+        from contextlib import nullcontext
+        from unittest.mock import MagicMock
+        now = 1798822800.
+        stamp = datetime.fromtimestamp(now - age)
+        readout = dict(format='INDI_RAW', bin_x=1, bin_y=1, speed=0, traffic=30)
+        cmd = dict(command(11.398315, gain, mode=mode), readout=readout)
+        data = dict(utc_offset=stamp.astimezone().utcoffset().total_seconds(),
+                    qhy_controller=dict(command=cmd, ok=True, proposal=[15, 14, 1]),
+                    qhy_native=dict(valid=True, fits_gain=gain, fits_exposure=11.39832))
+        last = SimpleNamespace(id=9, camera_id=1, fileSize=20000, createDate=stamp,
+                               night=mode!='day', moonmode=mode=='moon', exclude=False,
+                               exposure=cmd['exposure'], gain=gain, binmode=1, data=data)
+        last = mutate(last) if mutate else last
+        image = MagicMock()
+        first = image.query.filter_by.return_value.order_by.return_value.first
+        if isinstance(last, Exception):
+            first.side_effect = last
+        else:
+            first.return_value = last
+        self.capture_methods.update(IndiAllSkyDbImageTable=image, app=SimpleNamespace(app_context=nullcontext),
+                                    time=SimpleNamespace(time=lambda: now),
+                                    constants=SimpleNamespace(NIGHT_NIGHT=0, NIGHT_MOONMODE=1))
+        self.gate.readout = lambda: dict(format='INDI_RAW', bin_x=1, bin_y=1, speed=0, traffic=30)
+        self.gate.next = self.gate.ordinary = (.005, 1, 1)
+        c = self.capture
+        c.config = dict(self.config, CAMERA_INTERFACE='indi', INDI_CONFIG_DEFAULTS={}, DAYTIME_CAPTURE=True)
+        c.camera_id, c.night, c.moonmode = 1, mode!='day', mode=='moon'
+        c.focus_mode, c.reconfigure_camera, c._c_startup_gain = focus, True, snap
+        c.indiclient.configureCcdDevice = Mock()
+        c.indiclient.disableCcdCooler = Mock()
+        c.night_av = MagicMock()
+        c._c_apply = self.apply
+        c._c_warm_start = lambda fn: self.capture_methods['_c_warm_start'](c, fn)
+        for name, key in [('DAY','day'), ('NIGHT','night'), ('MOONMODE','moon')]:
+            setattr(c._expUtils, 'GAIN_MIN_'+name, 1)
+            setattr(c._expUtils, 'GAIN_MAX_'+name, C.limits(c.config,key)['cap'])
+            setattr(c._expUtils, 'BINNING_'+name, 1)
+        self.capture_methods['reconfigureCcd'](c)
+        if not focus:
+            image.query.filter_by.assert_called_once_with(camera_id=1)
+            first.assert_called_once_with()
+        else:
+            first.assert_not_called()
+        return first
+
+    def test_startup_modes_dispatch_and_feedback(self):
+        for mode, gain in [('day',1), ('night',7), ('moon',5)]:
+            with self.subTest(mode=mode):
+                self.setUp()
+                first = self.startup(mode, gain)
+                cmd = self.start()
+                self.assertEqual(self.submissions, [((11.398315,gain,1),False)])
+                self.assertEqual((cmd['mode'],cmd['sequence']), (mode,1))
+                self.queue_ack(cmd, (10.,gain,1))
+                self.poll()
+                self.assertEqual(self.capture._expUtils.EXPOSURE_NEXT,10.)
+                self.capture.reconfigure_camera = True
+                self.capture.night, self.capture.moonmode = mode=='day', False
+                self.capture_methods['reconfigureCcd'](self.capture)
+                self.assertEqual(first.call_count,1)
+                self.assertEqual(self.capture._expUtils.GAIN_NEXT,1)
+
+    def test_startup_fallback(self):
+        def change(**changes):
+            return lambda row: SimpleNamespace(**(vars(row) | changes))
+        def metadata(key, **changes):
+            def update(row):
+                row.data[key].update(changes)
+                return row
+            return update
+        cases = [dict(age=901), dict(age=-1), dict(focus=True), dict(gain=2), dict(gain=23),
+                 dict(gain=1.5), dict(gain=7, mode='day'), dict(snap=lambda g: 5),
+                 dict(mutate=lambda r: None), dict(mutate=lambda r: RuntimeError('database unavailable')),
+                 dict(mutate=metadata('qhy_native', valid=False)), dict(mutate=metadata('qhy_controller', ok=False)),
+                 dict(mutate=metadata('qhy_native', fits_gain=1)), dict(mutate=metadata('qhy_native', fits_exposure=11)),
+                 dict(mutate=metadata('qhy_controller', command=dict(command(),kind='sqm')))]
+        for values in [dict(camera_id=2), dict(createDate=None), dict(fileSize=0), dict(exclude=True),
+                       dict(gain=float('nan')), dict(exposure=float('inf')), dict(exposure=16),
+                       dict(data={}), dict(night=False), dict(moonmode=True), dict(moonmode=None), dict(binmode=2)]:
+            cases.append(dict(mutate=change(**values)))
+        for i, case in enumerate(cases):
+            with self.subTest(case=i):
+                self.setUp()
+                self.startup(**case)
+                self.start()
+                self.assertEqual(self.submissions, [((.005,1,1),False)])
+
+    def test_startup_incompatible_readout_and_limits(self):
+        def change(row):
+            row.data['qhy_controller']['command']['readout']['speed'] = 1
+            return row
+        self.startup(mutate=change)
+        self.assertEqual(self.gate.next,(.005,1,1))
+        self.gate.hardware_max = 5
+        self.startup()
+        self.assertEqual(self.gate.next,(.005,1,1))
 
     def test_actual_submission_preserves_accepted_ordinary_proposal(self):
         cases = (
