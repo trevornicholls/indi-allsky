@@ -54,6 +54,18 @@ def test_classify_and_explain(fixture):
     assert not view.values.keys() & secrets
 
 
+def test_sharing_map_shortcut_matches_config_tab(fixture):
+    from pathlib import Path
+    fields, _, _ = schema()
+    templates = Path(__file__).resolve().parents[2] / 'indi_allsky/flask/templates'
+    config = (templates / 'config.html').read_text()
+    names = {k for k in current().values if k.startswith('ALLSKYTEAM_MAP__')}
+    assert names
+    for name in names:
+        assert fields[name]['area'] == 'SHARING'
+        assert f'id="nav-{fields[name]["tab"]}-tab"' in config
+
+
 def test_complete_explanations_are_literal(fixture):
     view = current()
     for key in ('DAYTIME_CAPTURE', 'DAYTIME_CAPTURE_SAVE', 'STARTRAILS_TIMELAPSE'):

@@ -3,6 +3,7 @@ import copy
 import re
 import uuid
 import unittest
+from queue import Queue
 from unittest.mock import Mock, patch
 from flask import template_rendered, g
 from flask_login import FlaskLoginClient
@@ -60,18 +61,83 @@ class GlobalMapWebTest(MapAppTestCase):
             worker.processTask({'task_id':task_id})
         return task,call
 
+    def test_login_disabled_uses_system_actor(self):
+        self.app.config['LOGIN_DISABLED'] = True
+        self.client = self.app.test_client()
+        db.session.add(IndiAllSkyDbUserTable(username='system', password='unused',
+            email='system@example.invalid', name='System', active=True, staff=False, admin=False))
+        db.session.commit()
+        self.assertEqual(self.client.get(self.endpoint).status_code, 200)
+        token = self.preview()['preview_token']
+        response = self.client.post(self.endpoint, json={'operation': 'register', 'preview_token': token})
+        self.assertEqual(response.status_code, 200)
+        self.worker(response.get_json()['task_id'])
+        response = self.client.post(self.endpoint, json={'operation': 'remove', 'confirm': True})
+        self.assertEqual(response.status_code, 200)
+        latest = IndiAllSkyDbConfigTable.query.order_by(IndiAllSkyDbConfigTable.id.desc()).first()
+        self.assertEqual(db.session.get(IndiAllSkyDbUserTable, latest.user_id).username, 'system')
+        self.assertFalse(latest.data['ALLSKYTEAM_MAP']['ENABLE'])
+
+    def test_preview_reports_saved_enabled(self):
+        self.assertIs(self.preview()['enabled'], True)
+        data, _ = self._accuracy_form_data()
+        data['ALLSKYTEAM_MAP__ENABLE'] = False
+        self.assertEqual(self.client.post('/indi-allsky/ajax/config', json=data).status_code, 200)
+        self.assertIs(self.preview()['enabled'], False)
+
+    def test_corrupt_status_is_json(self):
+        db.session.add(IndiAllSkyDbStateTable(key=G.STATE_KEY, value='bad json'))
+        db.session.commit()
+        response = self.client.get(self.endpoint)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Stored map state is invalid', response.get_json()['error'])
+
+    def _check_stale_precision(self, private, relocation):
+        stale = copy.deepcopy(self.cfg)
+        stale.update(LOCATION_LATITUDE=35.123, LOCATION_LONGITUDE=12.654, PRIVACY_MODE=False)
+        stale['ALLSKYTEAM_MAP']['LOCATION_ACCURACY'] = 'legacy'
+        data, _ = self._accuracy_form_data()
+        data.update(LOCATION_LATITUDE=35.123, LOCATION_LONGITUDE=12.654,
+                    PRIVACY_MODE=private, ALLSKYTEAM_MAP__LOCATION_ACCURACY='5km')
+        saved = self.client.post('/indi-allsky/ajax/config', json=data)
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        token = self.preview()['preview_token']
+        response = self.client.post(self.endpoint, json={'operation': 'register', 'preview_token': token})
+        self.assertEqual(self.worker(response.get_json()['task_id'])[0].state, TaskQueueState.SUCCESS)
+        coarse = self.sent['latitude'], self.sent['longitude']
+        self.assertEqual(coarse, G.publication_coordinates(35.123, 12.654, private, '5km'))
+        self._write_stale_config(stale, relocation)
+        last_success = G.GlobalMapService().state()['last_success']
+        service = G.GlobalMapService(clock=lambda: last_success + 301)
+        config = service.config()
+        self.assertFalse(config['PRIVACY_MODE'])
+        self.assertEqual(config['ALLSKYTEAM_MAP']['LOCATION_ACCURACY'], 'legacy')
+        self.assertTrue(service.status()['dirty'])
+        self.assertIsNone(service.schedule())
+        self.assertIsNone(service.enqueue('update', automatic=True))
+        self.assertTrue(service.status()['precision_hold'])
+
+    def test_stale_pause_after_private_registration(self):
+        self._check_stale_precision(True, False)
+
+    def test_stale_gps_after_grid_registration(self):
+        self._check_stale_precision(False, True)
+
     def test_config_and_status_get_render_without_id_generation_or_network(self):
         r=self.client.get('/indi-allsky/config');self.assertEqual(r.status_code,200)
         self.assertIn(b'Allsky Map (Allsky project)',r.data)
         text = r.get_data(as_text=True)
-        for tab_id, label in (('nav-global-allsky-map-tab', 'AllskyTeam Map'),
+        for tab_id, label in (('nav-global_allsky_map-tab', 'AllskyTeam Map'),
                               ('nav-allskymap-tab', 'Allsky Map')):
             tab = re.search(r'<button [^>]*id="' + tab_id + r'"[^>]*>(.*?)</button>',
                             text, re.S)
             self.assertIsNotNone(tab)
+            target = re.search(r'data-tab-target="nav-([^"]+)"', tab.group()).group(1)
+            self.assertNotIn('-', target)  # First hyphen separates the field in the URL hash.
+            self.assertEqual(tab_id, 'nav-' + target + '-tab')
             self.assertEqual(re.sub(r'<[^>]+>', '', tab.group(1)).strip(), label)
             self.assertIn('tw:uppercase', tab.group(0))
-            icon = 'globe' if tab_id == 'nav-global-allsky-map-tab' else 'map'
+            icon = 'globe' if tab_id == 'nav-global_allsky_map-tab' else 'map'
             self.assertIn('tw:icon-[lucide--' + icon + ']', tab.group(0))
         self.assertIn(b'ALLSKYTEAM_MAP__IMAGE_URL',r.data)
         self.assertIn(b'ALLSKYTEAM_MAP__WEBSITE_URL',r.data)
@@ -146,6 +212,61 @@ class GlobalMapWebTest(MapAppTestCase):
         self.assertEqual(latest.data['ALLSKYTEAM_MAP']['WEBSITE_URL'], 'https://website.other.example/archive/')
         self.assertIsNone(G.GlobalMapService().identifier())
         self.assertEqual(IndiAllSkyDbTaskQueueTable.query.count(),0)
+
+    def test_manual_map_dispatch_runs_during_video_generation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from indi_allsky.allsky import IndiAllSky
+        from indi_allsky.flask.models import TaskQueueQueue
+        from indi_allsky.video import VideoWorker
+
+        service = G.GlobalMapService()
+        map_id = service.enqueue('register', self.preview()['preview_token'])
+        video = IndiAllSkyDbTaskQueueTable(queue=TaskQueueQueue.VIDEO, state=TaskQueueState.MANUAL,
+            priority=100, data={'action': 'generateVideo',
+                                'kwargs': {'timespec': '20270101', 'night': True, 'camera_id': 1}})
+        db.session.add(video)
+        db.session.commit()
+        parent = IndiAllSky.__new__(IndiAllSky)
+        worker = VideoWorker.__new__(VideoWorker)
+        parent.video_q = worker.video_q = Queue()
+        parent.misc_q = worker.misc_q = Queue()
+        worker._shutdown = False
+        worker._miscDb = Mock()
+        parent._queueManualTasks()
+        job = db.session.get(IndiAllSkyDbTaskQueueTable, map_id)
+        self.assertEqual(job.queue, TaskQueueQueue.VIDEO)
+        self.assertEqual(job.state, TaskQueueState.QUEUED)
+        self.assertEqual(video.state, TaskQueueState.QUEUED)
+        self.assertEqual(parent.misc_q.qsize(), 1)
+        self.assertEqual(parent.video_q.qsize(), 1)
+        parent.video_q.put({'stop': True})
+        parent.misc_q.put({'stop': True})
+        db.session.commit()
+
+        started, release = Event(), Event()
+
+        def render(task, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(10))
+            task.setSuccess('Rendered')
+
+        worker.generateVideo = render
+        with patch('indi_allsky.video.app', self.app), patch.object(G, 'post',
+                return_value={'ok': True, 'status': 'UPDATED', 'message': '1 5'}) as send:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                rendering = pool.submit(worker.saferun)
+                try:
+                    self.assertTrue(started.wait(5))
+                    pool.submit(worker._miscTaskWorker).result(timeout=5)
+                    self.assertFalse(rendering.done())
+                    send.assert_called_once()
+                    self.assertEqual(job.state, TaskQueueState.SUCCESS)
+                finally:
+                    release.set()
+                rendering.result(timeout=5)
+        db.session.refresh(video)
+        self.assertEqual(video.state, TaskQueueState.SUCCESS)
 
     def test_preview_explicit_registration_and_actual_video_dispatch(self):
         preview=self.preview();self.assertEqual(preview['metadata']['image_url'],self.IMAGE_URL)
@@ -432,7 +553,7 @@ const $ = selector => ({
         self.assertNotIn('<strong>You can optionally provide', introduction.group())
         self.assertIn('tw:card tw:bg-base-200 tw:border tw:border-base-300', introduction.group())
         self.assertNotRegex(introduction.group(), r'tw:alert|<a |<button|<input')
-        panel_start = text.index('id="nav-global-allsky-map" role="tabpanel"')
+        panel_start = text.index('id="nav-global_allsky_map" role="tabpanel"')
         first_section = text.index('<section', panel_start)
         self.assertEqual(first_section, introduction.start())
         self.assertLess(text.index('id="save-button"'), introduction.start())
@@ -558,6 +679,9 @@ renderGlobalMapStatus({enabled:true,status:{registered:true,needs_review:true}})
 assert.deepEqual(labels(), ['Registered','Needs review']);
 renderGlobalMapStatus({enabled:true,status:{registered:true}});
 assert.deepEqual(labels(), ['Registered','Publishing active']);
+renderGlobalMapStatus({enabled:true,status:{registered:true,precision_hold:true,dirty:true}});
+assert.deepEqual(labels(), ['Registered','Publishing paused','Changes not yet published']);
+assert.ok($('#global-map-summary').children.some(x => x.value.includes('Check location accuracy')));
 renderGlobalMapStatus({enabled:false,status:{registered:false,last_status:'DELETED'}});
 assert.deepEqual(labels(), ['Removed','Publishing off']);
 renderGlobalMapStatus({error:'<b>failed</b>'});
@@ -596,7 +720,7 @@ assert.equal(JSON.stringify(previewResponse),originalResponse);
 let localGets = 0, tabActive = false, observerCallback, lastDone, lastFail;
 const endpoint = '/indi-allsky/ajax/global_allsky_map';
 const panel = {style:{display:'none'},classList:{contains(name) { assert.equal(name,'active'); return tabActive; }}};
-const document = {getElementById(id) { assert.equal(id,'nav-global-allsky-map'); return panel; }};
+const document = {getElementById(id) { assert.equal(id,'nav-global_allsky_map'); return panel; }};
 class MutationObserver {
   constructor(callback) { observerCallback = callback; }
   observe(target, options) { assert.equal(target,panel); assert.deepEqual(options,{attributes:true,attributeFilter:['class','style']}); }
@@ -672,17 +796,24 @@ assert.deepEqual(JSON.parse($('#global-map-status').value),response);
         task.setQueued()
         worker = VideoWorker.__new__(VideoWorker)
         worker._miscDb = Mock()
-        with patch.object(G.GlobalMapService, 'execute', side_effect=RuntimeError('private error')):
-            worker.processTask({'task_id': task.id})
-        self.assertEqual(task.state, TaskQueueState.FAILED)
-        # An unrelated next task can still be dispatched in the same worker object.
+        worker.misc_q = Queue()
+        worker._shutdown = False
+        worker.misc_q.put({'task_id': task.id})
+        # A failure must not stop the next network task on this same loop.
         from indi_allsky.flask.models import TaskQueueQueue
         following = IndiAllSkyDbTaskQueueTable(queue=TaskQueueQueue.VIDEO,
-            state=TaskQueueState.QUEUED, priority=100, data={'action': 'systemHealthCheck'})
+            state=TaskQueueState.QUEUED, priority=100, data={'action': 'sendAllskyMapPing'})
         db.session.add(following)
+        db.session.flush()
+        worker.misc_q.put({'task_id': following.id})
+        worker.misc_q.put({'stop': True})
+        worker.sendAllskyMapPing = Mock(side_effect=lambda job: job.setSuccess('Completed'))
         db.session.commit()
-        worker.systemHealthCheck = Mock(side_effect=lambda job: job.setSuccess('Completed'))
-        worker.processTask({'task_id': following.id})
+        with patch('indi_allsky.video.app', self.app), patch.object(
+                G.GlobalMapService, 'execute', side_effect=RuntimeError('private error')):
+            worker._miscTaskWorker()
+        db.session.expire_all()
+        self.assertEqual(task.state, TaskQueueState.FAILED)
         self.assertEqual(following.state, TaskQueueState.SUCCESS)
         self.assertTrue(G.GlobalMapService().status()['pending'])
 
