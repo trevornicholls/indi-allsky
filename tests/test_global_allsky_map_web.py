@@ -106,9 +106,21 @@ class GlobalMapWebTest(MapAppTestCase):
         self.assertEqual(self.worker(response.get_json()['task_id'])[0].state, TaskQueueState.SUCCESS)
         coarse = self.sent['latitude'], self.sent['longitude']
         self.assertEqual(coarse, G.publication_coordinates(35.123, 12.654, private, '5km'))
-        self._write_stale_config(stale, relocation)
+        self._write_stale_config(stale, relocation, enabled=True)
         last_success = G.GlobalMapService().state()['last_success']
         service = G.GlobalMapService(clock=lambda: last_success + 301)
+        # The Dell daemon patches only its own fields on the latest revision.
+        config = service.config()
+        self.assertIs(config['PRIVACY_MODE'], private)
+        self.assertEqual(config['ALLSKYTEAM_MAP']['LOCATION_ACCURACY'], 'legacy' if private else '5km')
+        self.assertFalse(service.status()['precision_hold'])
+        self.assertEqual(service.status()['dirty'], relocation)
+
+        # Exercise the independent publication guard even with that protection.
+        data, _ = self._accuracy_form_data()
+        data.update(PRIVACY_MODE=False, ALLSKYTEAM_MAP__LOCATION_ACCURACY='legacy')
+        saved = self.client.post('/indi-allsky/ajax/config', json=data)
+        self.assertEqual(saved.status_code, 200, saved.get_json())
         config = service.config()
         self.assertFalse(config['PRIVACY_MODE'])
         self.assertEqual(config['ALLSKYTEAM_MAP']['LOCATION_ACCURACY'], 'legacy')
@@ -937,7 +949,7 @@ assert.deepEqual(JSON.parse($('#global-map-status').value),response);
 
 
 
-    def _write_stale_config(self, stale, relocation=False):
+    def _write_stale_config(self, stale, relocation=False, enabled=False):
         # Actual core updater on a synthetic parent: save only into this test DB.
         import ast
         from pathlib import Path
@@ -963,7 +975,7 @@ assert.deepEqual(JSON.parse($('#global-map-status').value),response);
         else:
             ns['updateConfigPaused'](parent, True)
         latest = IndiAllSkyDbConfigTable.query.order_by(IndiAllSkyDbConfigTable.id.desc()).first().data
-        self.assertFalse(latest['ALLSKYTEAM_MAP']['ENABLE'])
+        self.assertIs(latest['ALLSKYTEAM_MAP']['ENABLE'], enabled)
         self.assertEqual(latest['LOCATION_ELEVATION'] if relocation else latest['CAPTURE_PAUSE'],
                          100 if relocation else True)
 
