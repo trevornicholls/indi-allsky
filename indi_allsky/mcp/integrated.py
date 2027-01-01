@@ -3,7 +3,7 @@ from contextlib import closing, contextmanager
 import json
 import sqlite3
 
-from pydantic import StrictInt, StrictStr
+from pydantic import StrictBool, StrictInt, StrictStr
 
 from .diagnostics import Diagnostics
 from ..mcp_policy import panel_policy, permits
@@ -91,39 +91,49 @@ def create_application_server(database, camera_id, *, live=False, commit=None, c
                             registered=_scalar(status[0]), needs_review=_scalar(status[1]),
                             last_attempt_unix=_timestamp(status[2]), last_success_unix=_timestamp(status[3])))
 
-    server.allowed.update(prepare_change={"expected_revision", "patch"},
-                          prepare_rollback={"expected_revision", "change_revision", "name"})
+    server.allowed.update(prepare_change={"expected_revision", "patch", "reload"},
+                          prepare_rollback={"expected_revision", "change_revision", "name", "reload"})
     server.requires_write = {"prepare_change", "prepare_rollback"}
     server.areas.update(dict.fromkeys(server.requires_write, None))
 
     @server.tool()
-    def prepare_change(expected_revision: StrictInt, patch: dict[str, object]) -> dict[str, object]:
-        """Discuss exact stored changes and advice before saving. No reload. Null other_pending means unknown.
+    def prepare_change(expected_revision: StrictInt, patch: dict[str, object],
+                       reload: StrictBool = False) -> dict[str, object]:
+        """Preview only. Default Save never reloads. Set reload=true only for explicit Save & Reload.
+        Review the entire pending scope and capture interruption. If unavailable use Config.
+        Null other_pending means unknown.
         Commit repeats policy, revision, native validation and checks unrelated values for drift.
         Hardware and filesystem probes are never performed."""
         with reader.transaction() as conn:
-            return CaptureSettings(conn, camera_id, write=True, restricted=True, compare=compare).prepare(expected_revision, patch)
+            return CaptureSettings(conn, camera_id, write=True, restricted=True, compare=compare).prepare(
+                expected_revision, patch, reload=reload)
 
     @server.tool()
     def prepare_rollback(expected_revision: StrictInt, change_revision: StrictInt,
-                         name: StrictStr) -> dict[str, object]:
-        """Discuss the selective rollback and advice before saving. Saves nothing."""
+                         name: StrictStr, reload: StrictBool = False) -> dict[str, object]:
+        """Preview selective rollback. Optional reload=true follows the same full review as prepare_change."""
         with reader.transaction() as conn:
             return CaptureSettings(conn, camera_id, write=True, restricted=True, compare=compare).prepare(
-                expected_revision, {name: None}, undo=change_revision)
+                expected_revision, {name: None}, undo=change_revision, reload=reload)
 
     if commit is not None:
-        server.allowed["commit_proposal"] = {"proposal"}
+        server.allowed["commit_proposal"] = {"proposal", "reload_approval"}
         server.areas["commit_proposal"] = None
         server.requires_write.add("commit_proposal")
 
         @server.tool()
-        def commit_proposal(proposal: dict[str, object]) -> dict[str, object]:
-            """Save only after discussing the exact values with the user. Never reloads.
+        def commit_proposal(proposal: dict[str, object], reload_approval: StrictStr | None = None) -> dict[str, object]:
+            """Save only after user approval. Ordinary proposals never reload.
+            For explicit Save & Reload discuss all pending values and capture interruption first.
+            Only after approval repeat proposal.reload.approval as reload_approval. Never retry an uncertain request.
             Pass the complete prepare_change or prepare_rollback result unchanged.
             Client confirmation is not independent approval. Check the saved revision
             before retrying if the outcome is uncertain.
             """
+            if "reload_approval" in proposal:
+                raise ValueError
+            if reload_approval is not None:
+                proposal = dict(proposal, reload_approval=reload_approval)
             return commit(proposal)
 
     return server

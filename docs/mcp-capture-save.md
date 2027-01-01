@@ -25,7 +25,7 @@ confer no authority. Any future expansion requires a new explicit grant.
 3. Pass the unmodified result as `proposal` to `commit_proposal`. Check for an error
    before reporting success. After a conflict reread and discuss the new diff.
    On timeout or `CHECK_SAVED_REVISION`, inspect history before any retry.
-4. Read back the saved revision. The tool never reloads or queues a reload.
+4. Read back the saved revision. Ordinary saves never queue a reload.
    `runtime_applied` is false. `reload_required` compares only the submitted fields
    with the last loaded revision. A null result means unknown. Check the returned
    advice again if it changed. The loaded marker cannot establish camera telemetry.
@@ -35,6 +35,27 @@ Direct access authorises the connected account to submit a valid change. The ser
 cannot verify a conversation or distinguish a client confirmation from an automated
 call. There is no independent human approval in this mode. Choose Read if direct saves are inappropriate.
 Never send credentials to an MCP client.
+
+## Explicit Save & Reload
+
+Pass `reload=true` to `prepare_change` or `prepare_rollback` only on request.
+Review the exact diff, expected saved revision, `reload.expected_loaded_revision`,
+`reload.pending` (loaded and saved values), warnings and capture impact.
+The native reload restarts the workers and applies the whole saved configuration.
+Frames may be missed. Capture needs Read+Write, as does every changed or pending
+field. If `reload.available` is false or the scope cannot be confirmed, use Config.
+Do not fall back to saving a rejected reload proposal.
+
+After approval of that full scope, pass the unchanged proposal and copy
+`proposal.reload.approval` into `commit_proposal`'s separate `reload_approval`
+argument. This checksum binds the choice and values, not human identity.
+The application saves first and separately queues the native MAIN reload task.
+The peer account and revision are recorded without settings in the task.
+Check `save_status`, `saved_revision`, `loaded_revision_marker`, `reload_task_id`
+and `reload_status` (pending, failed or unknown). A saved change survives a failed
+reload. Never automatically retry. A lost reply requires checking history first.
+Use `read_settings` to check for the exact target loaded revision. A different
+revision does not confirm this request. Check fresh images separately.
 
 ## Application boundary
 

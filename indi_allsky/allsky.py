@@ -306,6 +306,7 @@ class IndiAllSky(object):
 
 
         self._reload = False
+        self._mcp_reload_id = None
         self._shutdown = False
         self._terminate = False
         self._dark_automation_task_id = None
@@ -896,7 +897,19 @@ class IndiAllSky(object):
                 sys.exit()
 
 
-            if self._reload:
+            reload_id = self._mcp_reload_id
+            self._mcp_reload_id = None
+            if reload_id:
+                with app.app_context():
+                    try:
+                        if not self._mcpReloadReady(reload_id):
+                            reload_id = None
+                    except Exception:
+                        db.session.rollback()
+                        logger.error('MCP reload task %s check failed. Not reloading.', reload_id)
+                        reload_id = None
+
+            if self._reload or reload_id:
                 logger.warning('Restarting processes')
                 self._reload = False
                 self._stopCaptureWorker()  # stop this first so image queue is cleared out
@@ -907,7 +920,10 @@ class IndiAllSky(object):
                 # processes will start at the next loop
 
                 with app.app_context():
-                    self.reload_handler()
+                    if reload_id:
+                        self._runMcpReload(reload_id)
+                    else:
+                        self.reload_handler()
 
 
             if self._dark_automation_task_id is not None:
@@ -1004,6 +1020,52 @@ class IndiAllSky(object):
         else:
             logger.error('The camera did not become ready again after a dark-library task')
 
+
+    def _mcpReloadReady(self, task_id):
+        # A second save (including revocation) invalidates the queued intent.
+        from flask import current_app
+        from .mcp_policy import panel_policy, permits, saved_policy
+        from .flask.models import IndiAllSkyDbStateTable as State
+        head = IndiAllSkyConfig._locked_latest()
+        task = db.session.get(IndiAllSkyDbTaskQueueTable, task_id)
+        if not task or task.state != TaskQueueState.RUNNING:
+            return False
+        data = task.data
+        if (not self._reload and not current_app.config.get('LOGIN_DISABLED', True)
+                and current_app.config.get('LOCAL_AUTH_ENABLE', False)
+                and permits(panel_policy(saved_policy(db.session)), 'CAPTURE', write=True)
+                and self._config_obj.config_id == data['loaded']
+                and db.session.get(State, 'CONFIG_ID').value == str(data['loaded'])
+                and db.session.get(State, 'DB_CAMERA_ID').value == str(data['camera_id'])
+                and head.id == data['mcp_revision']):
+            return True
+        task.setFailed('MCP reload superseded or no longer permitted')
+        return False
+
+    def _runMcpReload(self, task_id):
+        # Worker shutdown can take time. Lock only the final check and native load.
+        try:
+            if not self._mcpReloadReady(task_id):
+                return
+            task = db.session.get(IndiAllSkyDbTaskQueueTable, task_id)
+            target = task.data['mcp_revision']
+            self.reload_handler()
+            if self._miscDb.getState('CONFIG_ID') == str(target) and self._config_obj.config_id == target:
+                task.setSuccess('Loaded configuration revision {0}'.format(target))
+            else:
+                task.setFailed('MCP reload not confirmed')
+        except Exception:
+            db.session.rollback()
+            logger.error('MCP reload task %s outcome unknown. Check loaded revision.', task_id)
+            # Never retry an uncertain reload or let a second database error stop capture.
+            try:
+                task = db.session.get(IndiAllSkyDbTaskQueueTable, task_id)
+                if task and task.state == TaskQueueState.RUNNING:
+                    task.setFailed('MCP reload outcome unknown. Check loaded revision.')
+            except Exception:
+                logger.error('Unable to record MCP reload result for task %s', task_id)
+        finally:
+            db.session.rollback()
 
     def reload_handler(self):
         logger.warning('Reconfiguring...')
@@ -1644,6 +1706,13 @@ class IndiAllSky(object):
                 action = task.data['action']
 
                 if action == 'reload':
+                    if 'mcp_revision' in task.data:
+                        if reload_received or self._mcp_reload_id:
+                            task.setExpired()
+                        else:
+                            task.setRunning()
+                            self._mcp_reload_id = task.id
+                        continue
                     if reload_received:
                         logger.warning('Skipping duplicate reload signal')
                         task.setExpired()

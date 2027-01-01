@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from ..mcp_policy import AREAS, AUDIT_NOTE, permits, panel_policy
+from ..mcp_policy import AREAS, AUDIT_NOTE, direct, permits, panel_policy
 from .capture_schema import CameraBounds
 from .advice import effects
 from .setting_schema import Rejected
@@ -52,7 +52,7 @@ def _flat(conn, revision):
 
 def audit_note(proposal):
     # Preserve the historical digest over the exact change alone.
-    change = {k: v for k, v in proposal.items() if k != "advice"}
+    change = {k: v for k, v in proposal.items() if k not in ("advice", "reload")}
     return "MCP1 {} {} {}".format(proposal["expected_revision"],
                                   proposal["rollback_of"] or 0, digest(change))
 
@@ -66,6 +66,7 @@ class CaptureSettings:
         self.compare = compare
         if restricted:
             policy = panel_policy(policy)
+        self.can_reload = direct(policy) and permits(policy, "CAPTURE", write=True)
         self.readable = {area for area in AREAS if permits(policy, area)}
         self.writes = {area for area in AREAS if permits(policy, area, write=True)}
         if not self.readable or (write and not self.writes):
@@ -181,7 +182,42 @@ class CaptureSettings:
                 raise Rejected("Superseded change")
         return form_value(name, before[name])
 
-    def prepare(self, expected_revision, patch, *, undo=None):
+    def _reload_scope(self, proposal):
+        """Only disclose known, readable differences. A partial scope cannot be approved."""
+        advice = proposal["advice"]
+        marker = advice["loaded_revision_marker"]
+        scope = dict(expected_loaded_revision=marker, pending={}, available=False,
+                     reason="Pending scope unknown, inaccessible or outside write authority. Use Config.",
+                     effect="Reload the entire saved configuration. Capture and processing workers restart. "
+                            "Frames may be missed. A loaded marker does not confirm camera performance.")
+        allowed = self.can_reload and advice["other_pending"] is False
+        if not marker or not 0 < marker <= self.revision:
+            return scope
+        try:
+            old = _projection(self.conn, marker)
+            for key, saved in self.values.items():
+                loaded = get(old, key)
+                current = get(self.data, key)
+                if loaded is MISSING and current is MISSING:
+                    continue
+                if loaded is MISSING or current is MISSING:
+                    allowed = False
+                    continue
+                if canonical(loaded) == canonical(saved):
+                    continue
+                if classify(key, old, set()) == "excluded":
+                    allowed = False
+                    continue
+                scope["pending"][key] = dict(loaded=loaded, saved=saved)
+                allowed = allowed and self.writable(key)
+        except (Rejected, ValueError, TypeError):
+            allowed = False
+        scope["available"] = allowed
+        if allowed:
+            del scope["reason"]
+        return scope
+
+    def prepare(self, expected_revision, patch, *, undo=None, reload=False):
         if type(expected_revision) is not int or expected_revision != self.revision:
             raise Rejected("Permission or revision conflict")
         if type(patch) is not dict or not patch or not all(self.writable(k) for k in patch):
@@ -201,8 +237,17 @@ class CaptureSettings:
             raise Rejected("No change")
         result = dict(self._proposal(self.revision, diff, undo),
                       advice=effects(self.conn, self.revision, self.values, diff, _flat, self.compare))
+        if type(reload) is not bool:
+            raise Rejected("Invalid reload choice")
+        if reload:
+            result["reload"] = self._reload_scope(result)
+            if result["reload"]["available"]:
+                warnings = result["advice"]["warnings"]
+                warnings[:] = [item for item in warnings if item["code"] != "NOT_LOADED"]
+                result["reload"]["approval"] = digest(result)
         from .commit_client import LIMIT
-        if len(json.dumps(result, allow_nan=False).encode()) > LIMIT:
+        wire = dict(result, reload_approval=result["reload"].get("approval")) if reload else result
+        if len(json.dumps(wire, allow_nan=False).encode()) > LIMIT:
             raise Rejected("Split this change into smaller edits")
         return result
 
@@ -210,7 +255,8 @@ class CaptureSettings:
         if not all(self.writable(k) for k in proposal["diff"]):
             raise Rejected("Unsupported setting")
         patch = {key: form_value(key, item["after"]) for key, item in proposal["diff"].items()}
-        calculated = self.prepare(proposal["expected_revision"], patch, undo=proposal["rollback_of"])
+        calculated = self.prepare(proposal["expected_revision"], patch, undo=proposal["rollback_of"],
+                                  reload="reload" in proposal)
         # Browser JSON serialization drops the decimal on whole numbers.
         # Restore only the validated numeric type, never coerce booleans.
         for key, item in calculated["diff"].items():
@@ -220,7 +266,7 @@ class CaptureSettings:
                     proposal["diff"][key][side] = value
         # Recompute advisory information under the application lock. It may
         # change after a reload and never participates in the audit fingerprint.
-        supplied = dict(proposal, advice=calculated["advice"])
+        supplied = proposal if "reload" in proposal else dict(proposal, advice=calculated["advice"])
         if canonical(calculated) != canonical(supplied):
             raise Rejected("Diff mismatch")
         return calculated
